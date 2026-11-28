@@ -1,0 +1,27 @@
+// Cloudflare Workers config for Native Resort & Camping.
+// Deploy: npm run cf:deploy (see CLOUDFLARE.md). Secrets are set with
+// `npx wrangler secret put NAME`, never written here.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "native-resort-camping",
+  // Sadevzlabs Cloudflare account (not the Chitral Bazaar one).
+  "account_id": "9e574458419fa87ec5580dea34f16000",
+  "main": "server/worker-entry.ts",
+  "compatibility_date": "2026-11-20",
+  "compatibility_flags": ["nodejs_compat"],
+  // Run the API next to the Neon database (Singapore).
+  "placement": { "region": "aws:ap-southeast-1" },
+  "assets": {
+    "directory": "dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/health"]
+  },
+  "observability": { "enabled": true },
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "NODE_ENV": "production",
+    "JWT_EXPIRES_IN": "7d"
+  },
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "cbaabab42b1e41e99d494dabc664a441" }]
+}

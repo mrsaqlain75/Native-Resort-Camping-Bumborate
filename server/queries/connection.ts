@@ -1,4 +1,5 @@
 // server/queries/connection.ts
+import { AsyncLocalStorage } from "node:async_hooks";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { env } from "../lib/env";
@@ -19,23 +20,59 @@ function cleanUrl(raw: string): string {
   }
 }
 
-let client: ReturnType<typeof postgres> | undefined;
-let instance: ReturnType<typeof drizzle<typeof schema>> | undefined;
+type Db = ReturnType<typeof drizzle<typeof schema>>;
 
-export function getDb() {
+function createClient(url: string) {
+  return postgres(cleanUrl(url), {
+    max: 1,
+    prepare: false,
+    ssl: "require",
+    idle_timeout: 20,
+    connect_timeout: 15,
+    // Server-side guards so a stuck query becomes a fast error, never a hang.
+    connection: {
+      statement_timeout: 12_000,
+      idle_in_transaction_session_timeout: 12_000,
+    },
+  });
+}
+
+// Node (local dev, Vercel): one long-lived client.
+let client: ReturnType<typeof postgres> | undefined;
+let instance: Db | undefined;
+
+// Cloudflare Workers: a socket can't be shared between requests, so each
+// request gets its own client (server/worker-entry.ts calls runWithDb).
+// Through Hyperdrive the real Neon connections stay warm, so this is cheap.
+const requestDb = new AsyncLocalStorage<Db>();
+
+export async function runWithDb<T>(
+  url: string,
+  fn: () => Promise<T>,
+  waitUntil: (p: Promise<unknown>) => void,
+): Promise<T> {
+  const c = postgres(url, {
+    max: 5,
+    prepare: false,
+    fetch_types: false,
+    connect_timeout: 15,
+    connection: {
+      statement_timeout: 12_000,
+      idle_in_transaction_session_timeout: 12_000,
+    },
+  });
+  try {
+    return await requestDb.run(drizzle(c, { schema }), fn);
+  } finally {
+    waitUntil(c.end({ timeout: 5 }).catch(() => {}));
+  }
+}
+
+export function getDb(): Db {
+  const scoped = requestDb.getStore();
+  if (scoped) return scoped;
   if (!instance) {
-    client = postgres(cleanUrl(env.databaseUrl), {
-      max: 1,
-      prepare: false,
-      ssl: "require",
-      idle_timeout: 20,
-      connect_timeout: 15,
-      // Server-side guards so a stuck query becomes a fast error, never a hang.
-      connection: {
-        statement_timeout: 12_000,
-        idle_in_transaction_session_timeout: 12_000,
-      },
-    });
+    client = createClient(env.databaseUrl);
     instance = drizzle(client, { schema });
   }
   return instance;
