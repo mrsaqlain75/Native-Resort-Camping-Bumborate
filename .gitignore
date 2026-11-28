@@ -42,3 +42,8 @@ coverage/
 node_modules/
 
 /api/index.js.map
+
+# Cloudflare: local Wrangler login for this project's own account, build state
+.wrangler-home/
+.wrangler/
+.dev.vars*
