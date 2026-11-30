@@ -9,6 +9,7 @@ import { dataRouter } from "./data-router.js";
 import { cloudinaryRouter } from "./cloudinary-router.js";
 import { vendorsRouter } from "./vendors-router.js";
 import { vendorPaymentsRouter } from "./vendor-payments-router.js";
+import { quickPicksRouter } from "./quick-picks-router.js";
 
 export const appRouter = createRouter({
   ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
@@ -22,6 +23,7 @@ export const appRouter = createRouter({
   cloudinary: cloudinaryRouter,
   vendors: vendorsRouter,
   vendorPayments: vendorPaymentsRouter,
+  quickPicks: quickPicksRouter,
 });
 
 export type AppRouter = typeof appRouter;

@@ -21,6 +21,11 @@ const TABLES = [
     table: schema.vendorPayments,
     dateFields: ["dateTime", "createdAt"],
   },
+  {
+    name: "expense_quick_picks",
+    table: schema.expenseQuickPicks,
+    dateFields: ["createdAt"],
+  },
 ] as const;
 
 function reviveDates(row: Record<string, unknown>, dateFields: readonly string[]) {

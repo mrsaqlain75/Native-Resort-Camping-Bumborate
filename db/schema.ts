@@ -10,6 +10,7 @@ import {
   numeric,
   jsonb,
   date,
+  unique,
 } from "drizzle-orm/pg-core";
 
 // ========== ENUM TYPES ==========
@@ -171,3 +172,24 @@ export const vendorPayments = pgTable("vendor_payments", {
 
 export type VendorPayment = typeof vendorPayments.$inferSelect;
 export type InsertVendorPayment = typeof vendorPayments.$inferInsert;
+
+// ========== EXPENSE QUICK PICKS (saved by hand from the Add Expense form) ==========
+// A one-click template for a repeating expense line: clicking it fills the
+// vendor, category, item name, unit price and quantity. Shared by all users.
+export const expenseQuickPicks = pgTable(
+  "expense_quick_picks",
+  {
+    id: serial("id").primaryKey(),
+    vendorName: varchar("vendor_name", { length: 255 }).notNull(),
+    category: expenseCategoryEnum("category").notNull(),
+    name: varchar("name", { length: 255 }).notNull(),
+    unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+    quantity: integer("quantity").notNull().default(0),
+    createdBy: integer("created_by").notNull(),
+    createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
+  },
+  (t) => [unique("expense_quick_picks_vendor_name_unique").on(t.vendorName, t.name)]
+);
+
+export type ExpenseQuickPick = typeof expenseQuickPicks.$inferSelect;
+export type InsertExpenseQuickPick = typeof expenseQuickPicks.$inferInsert;

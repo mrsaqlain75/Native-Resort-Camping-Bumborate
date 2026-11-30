@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { DollarSign, Plus, Trash2, User, Package, ChevronsUpDown, Check, X, HandCoins } from "lucide-react";
+import { DollarSign, Plus, Trash2, User, Package, ChevronsUpDown, Check, X, HandCoins, Star, Zap } from "lucide-react";
 import { toast } from "sonner";
 import PayVendorModal from "@/components/payments/PayVendorModal";
 
@@ -90,10 +90,32 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
     },
   });
 
-  const { fields, append, remove } = useFieldArray({
+  const { fields, append, remove, update } = useFieldArray({
     control,
     name: "items",
   });
+
+  // ── Quick picks: expense lines the manager saved with ☆, shown as chips ──
+  const { data: quickPicks } = trpc.quickPicks.list.useQuery(undefined, {
+    enabled: !isEditMode,
+  });
+  const saveQuickPick = trpc.quickPicks.save.useMutation({
+    onSuccess: (_data, vars) => {
+      toast.success(`"${vars.name}" saved to Quick Picks`);
+      utils.quickPicks.list.invalidate();
+    },
+    onError: (err) => toast.error(err.message),
+  });
+  const deleteQuickPick = trpc.quickPicks.delete.useMutation({
+    onSuccess: () => utils.quickPicks.list.invalidate(),
+    onError: (err) => toast.error(err.message),
+  });
+
+  const pickKey = (vendor: string, name: string) =>
+    `${vendor.trim().toLowerCase()}|${name.trim().toLowerCase()}`;
+  const savedPickKeys = new Set(
+    (quickPicks ?? []).map((p) => pickKey(p.vendorName, p.name))
+  );
 
   // ── Vendor picker (searchable list of vendors from the Vendors page) ──
   const [vendorOpen, setVendorOpen] = useState(false);
@@ -137,6 +159,45 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
       }
     });
   }, [watchedItems, setValue]);
+
+  // ☆ on a line: save vendor + category + this line as a quick pick.
+  const handleSaveQuickPick = (index: number) => {
+    const item = watchedItems[index];
+    const vendorName = (selectedVendorName || "").trim();
+    const name = (item?.name || "").trim();
+    if (!vendorName) {
+      toast.error("Select a vendor first, then save the quick pick");
+      return;
+    }
+    if (!name) {
+      toast.error("Enter the expense name first");
+      return;
+    }
+    saveQuickPick.mutate({
+      vendorName,
+      category: watch("category"),
+      name,
+      unitPrice: Number(item.unitPrice) || 0,
+      quantity: Number(item.quantity) || 0,
+    });
+  };
+
+  // Chip click: fill vendor + category, then the first empty line (or a new one).
+  const applyQuickPick = (pick: NonNullable<typeof quickPicks>[number]) => {
+    if (selectedVendorName && selectedVendorName !== pick.vendorName) {
+      toast.info(`Vendor switched to ${pick.vendorName}`, {
+        description: "All lines on this form are recorded under one vendor.",
+      });
+    }
+    setValue("vendorName", pick.vendorName, { shouldValidate: true });
+    setValue("category", pick.category);
+    const unitPrice = Number(pick.unitPrice) || 0;
+    const quantity = pick.quantity ?? 0;
+    const line = { name: pick.name, unitPrice, quantity, total: unitPrice * quantity };
+    const emptyIndex = watchedItems.findIndex((it) => !it.name?.trim());
+    if (emptyIndex >= 0) update(emptyIndex, line);
+    else append(line);
+  };
 
   const grandTotal = watchedItems.reduce(
     (sum, item) => sum + (item.unitPrice || 0) * (item.quantity || 0),
@@ -238,6 +299,63 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
           {isEditMode ? "Update existing expense" : "Add multiple expenses at once"}
         </p>
       </div>
+
+      {!isEditMode && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Zap className="h-4 w-4 text-[var(--primary)]" />
+              Quick Picks
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {!quickPicks || quickPicks.length === 0 ? (
+              <p className="text-sm text-[var(--muted-foreground)]">
+                No quick picks yet. Fill in an expense line and press{" "}
+                <Star className="inline h-3.5 w-3.5 -mt-0.5" /> to save it here for
+                one-click entry next time.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {quickPicks.map((pick) => (
+                  <div
+                    key={pick.id}
+                    className="group flex items-stretch rounded-lg border border-[var(--border)] bg-[var(--muted)]/40 hover:border-[var(--primary)] transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => applyQuickPick(pick)}
+                      className="text-left pl-3 pr-1 py-1.5"
+                      title={`Add ${pick.name} from ${pick.vendorName}`}
+                    >
+                      <span className="block text-sm font-medium leading-tight">
+                        {pick.name}
+                      </span>
+                      <span className="block text-xs text-[var(--muted-foreground)] leading-tight">
+                        {pick.vendorName} · Rs. {Number(pick.unitPrice).toLocaleString()}
+                        {pick.quantity ? ` × ${pick.quantity}` : ""}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${pick.name} from quick picks`}
+                      title="Remove quick pick"
+                      className="px-1.5 text-[var(--muted-foreground)] hover:text-[var(--destructive)]"
+                      onClick={() => {
+                        if (window.confirm(`Remove "${pick.name}" (${pick.vendorName}) from Quick Picks?`)) {
+                          deleteQuickPick.mutate({ id: pick.id });
+                        }
+                      }}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -413,13 +531,40 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
                         placeholder="0"
                       />
                     </div>
-                    <div className="col-span-3 sm:col-span-4">
+                    <div className="col-span-3 sm:col-span-3">
                       <Label className="text-xs text-right block">Total</Label>
                       <div className="text-sm font-bold text-[var(--primary)] h-10 flex items-center">
                         Rs. {itemTotal.toLocaleString()}
                       </div>
                     </div>
-                    <div className="col-span-12 sm:col-span-1 flex justify-end items-end">
+                    <div className="col-span-12 sm:col-span-2 flex justify-end items-end gap-1">
+                      {!isEditMode && (() => {
+                        const isSaved =
+                          !!selectedVendorName &&
+                          !!watchedItem.name?.trim() &&
+                          savedPickKeys.has(pickKey(selectedVendorName, watchedItem.name));
+                        return (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="mb-0.5"
+                            disabled={saveQuickPick.isPending}
+                            onClick={() => handleSaveQuickPick(index)}
+                            aria-label="Save as quick pick"
+                            title={isSaved ? "Saved — press again to update price/qty" : "Save as quick pick"}
+                          >
+                            <Star
+                              className={cn(
+                                "h-4 w-4",
+                                isSaved
+                                  ? "fill-[var(--chart-3)] text-[var(--chart-3)]"
+                                  : "text-[var(--muted-foreground)]"
+                              )}
+                            />
+                          </Button>
+                        );
+                      })()}
                       {!isEditMode && fields.length > 1 && (
                         <Button
                           type="button"

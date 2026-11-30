@@ -86,6 +86,7 @@ __export(schema_exports, {
   discountTypeEnum: () => discountTypeEnum,
   expenseCategoryEnum: () => expenseCategoryEnum,
   expensePaymentMethodEnum: () => expensePaymentMethodEnum,
+  expenseQuickPicks: () => expenseQuickPicks,
   expenses: () => expenses,
   menuItems: () => menuItems,
   paymentMethodEnum: () => paymentMethodEnum,
@@ -106,7 +107,8 @@ import {
   timestamp,
   numeric,
   jsonb,
-  date
+  date,
+  unique
 } from "drizzle-orm/pg-core";
 var userRoleEnum = pgEnum("user_role", ["user", "admin", "manager"]);
 var activeEnum = pgEnum("active_flag", ["yes", "no"]);
@@ -220,6 +222,20 @@ var vendorPayments = pgTable("vendor_payments", {
   createdBy: integer("created_by").notNull(),
   createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull()
 });
+var expenseQuickPicks = pgTable(
+  "expense_quick_picks",
+  {
+    id: serial("id").primaryKey(),
+    vendorName: varchar("vendor_name", { length: 255 }).notNull(),
+    category: expenseCategoryEnum("category").notNull(),
+    name: varchar("name", { length: 255 }).notNull(),
+    unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+    quantity: integer("quantity").notNull().default(0),
+    createdBy: integer("created_by").notNull(),
+    createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull()
+  },
+  (t2) => [unique("expense_quick_picks_vendor_name_unique").on(t2.vendorName, t2.name)]
+);
 
 // server/queries/connection.ts
 function cleanUrl(raw) {
@@ -1536,6 +1552,11 @@ var TABLES = [
     name: "vendor_payments",
     table: vendorPayments,
     dateFields: ["dateTime", "createdAt"]
+  },
+  {
+    name: "expense_quick_picks",
+    table: expenseQuickPicks,
+    dateFields: ["createdAt"]
   }
 ];
 function reviveDates(row, dateFields) {
@@ -1891,6 +1912,48 @@ var vendorPaymentsRouter = createRouter({
   })
 });
 
+// server/quick-picks-router.ts
+import { z as z11 } from "zod";
+import { asc as asc2, eq as eq8 } from "drizzle-orm";
+var quickPicksRouter = createRouter({
+  list: authedQuery.query(async () => {
+    const db = getDb();
+    return db.select().from(expenseQuickPicks).orderBy(asc2(expenseQuickPicks.vendorName), asc2(expenseQuickPicks.name));
+  }),
+  // Saving the same vendor + item again updates its price, qty and category.
+  save: authedQuery.input(
+    z11.object({
+      vendorName: z11.string().trim().min(1).max(255),
+      category: z11.enum(["food", "supplies", "utilities", "staff", "maintenance", "rent", "other"]),
+      name: z11.string().trim().min(1).max(255),
+      unitPrice: z11.number().min(0),
+      quantity: z11.number().int().min(0)
+    })
+  ).mutation(async ({ input, ctx }) => {
+    const db = getDb();
+    const values = {
+      category: input.category,
+      unitPrice: input.unitPrice.toFixed(2),
+      quantity: input.quantity
+    };
+    const [row] = await db.insert(expenseQuickPicks).values({
+      vendorName: input.vendorName,
+      name: input.name,
+      ...values,
+      createdBy: ctx.user.id
+    }).onConflictDoUpdate({
+      target: [expenseQuickPicks.vendorName, expenseQuickPicks.name],
+      set: values
+    }).returning({ id: expenseQuickPicks.id });
+    return { id: row.id, success: true };
+  }),
+  delete: authedQuery.input(z11.object({ id: z11.number() })).mutation(async ({ input }) => {
+    const db = getDb();
+    await db.delete(expenseQuickPicks).where(eq8(expenseQuickPicks.id, input.id));
+    return { success: true };
+  })
+});
+
 // server/router.ts
 var appRouter = createRouter({
   ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
@@ -1903,7 +1966,8 @@ var appRouter = createRouter({
   data: dataRouter,
   cloudinary: cloudinaryRouter,
   vendors: vendorsRouter,
-  vendorPayments: vendorPaymentsRouter
+  vendorPayments: vendorPaymentsRouter,
+  quickPicks: quickPicksRouter
 });
 
 // server/lib/jwt-auth.ts
