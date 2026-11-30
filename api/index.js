@@ -31,6 +31,7 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 
 // server/queries/connection.ts
+import { AsyncLocalStorage } from "node:async_hooks";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 
@@ -232,22 +233,28 @@ function cleanUrl(raw) {
     return raw;
   }
 }
+function createClient(url) {
+  return postgres(cleanUrl(url), {
+    max: 1,
+    prepare: false,
+    ssl: "require",
+    idle_timeout: 20,
+    connect_timeout: 15,
+    // Server-side guards so a stuck query becomes a fast error, never a hang.
+    connection: {
+      statement_timeout: 12e3,
+      idle_in_transaction_session_timeout: 12e3
+    }
+  });
+}
 var client;
 var instance;
+var requestDb = new AsyncLocalStorage();
 function getDb() {
+  const scoped = requestDb.getStore();
+  if (scoped) return scoped;
   if (!instance) {
-    client = postgres(cleanUrl(env.databaseUrl), {
-      max: 1,
-      prepare: false,
-      ssl: "require",
-      idle_timeout: 20,
-      connect_timeout: 15,
-      // Server-side guards so a stuck query becomes a fast error, never a hang.
-      connection: {
-        statement_timeout: 12e3,
-        idle_in_transaction_session_timeout: 12e3
-      }
-    });
+    client = createClient(env.databaseUrl);
     instance = drizzle(client, { schema: schema_exports });
   }
   return instance;

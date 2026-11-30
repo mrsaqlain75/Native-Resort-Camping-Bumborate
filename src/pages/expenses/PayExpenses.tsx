@@ -221,19 +221,13 @@ export default function PayExpenses() {
                   <TableHead>Vendor</TableHead>
                   <TableHead>Expenses ({periodLabel})</TableHead>
                   <TableHead>Paid ({periodLabel})</TableHead>
-                  <TableHead>Remaining Payable</TableHead>
-                  <TableHead>Total Payable</TableHead>
+                  <TableHead>Payable</TableHead>
                   <TableHead className="text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {payables.map((payable) => {
-                  const monthRemaining = Math.max(payable.monthRemaining, 0);
                   const totalPayable = Math.max(payable.totalPayable, 0);
-                  const periodActive =
-                    payable.monthExpensesTotal > 0 || payable.monthPaidTotal > 0;
-                  const periodSettled =
-                    payable.monthExpensesTotal > 0 && monthRemaining < 0.005;
                   const canPay = totalPayable >= 0.005;
                   return (
                     <TableRow key={payable.vendor}>
@@ -255,19 +249,6 @@ export default function PayExpenses() {
                         {payable.monthPaidTotal > 0
                           ? `-${formatAmount(payable.monthPaidTotal)}`
                           : "—"}
-                      </TableCell>
-                      <TableCell className="font-bold">
-                        {!periodActive ? (
-                          "—"
-                        ) : periodSettled ? (
-                          <Badge className="bg-[var(--positive)]/12 text-[var(--positive)] border-[var(--positive)]/30">
-                            Settled
-                          </Badge>
-                        ) : (
-                          <span className="text-[var(--destructive)]">
-                            {formatAmount(monthRemaining)}
-                          </span>
-                        )}
                       </TableCell>
                       <TableCell>
                         {totalPayable >= 0.005 ? (
