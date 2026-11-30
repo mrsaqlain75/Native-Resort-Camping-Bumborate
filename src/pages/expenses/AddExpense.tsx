@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { DollarSign, Plus, Trash2, User, Package, ChevronsUpDown, Check, X, HandCoins, Star, Zap } from "lucide-react";
+import { DollarSign, Plus, Trash2, User, Package, ChevronsUpDown, Check, X, HandCoins, Star } from "lucide-react";
 import { toast } from "sonner";
 import PayVendorModal from "@/components/payments/PayVendorModal";
 
@@ -301,26 +301,18 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
       </div>
 
       {!isEditMode && (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Zap className="h-4 w-4 text-[var(--primary)]" />
-              Quick Picks
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
+        <div>
             {!quickPicks || quickPicks.length === 0 ? (
               <p className="text-sm text-[var(--muted-foreground)]">
-                No quick picks yet. Fill in an expense line and press{" "}
-                <Star className="inline h-3.5 w-3.5 -mt-0.5" /> to save it here for
-                one-click entry next time.
+                Tip: press <Star className="inline h-3.5 w-3.5 -mt-0.5" /> on an expense
+                line to save it here for one-click entry next time.
               </p>
             ) : (
-              <div className="flex flex-wrap gap-2">
+              <div className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1 snap-x">
                 {quickPicks.map((pick) => (
                   <div
                     key={pick.id}
-                    className="group flex items-stretch rounded-lg border border-[var(--border)] bg-[var(--muted)]/40 hover:border-[var(--primary)] transition-colors"
+                    className="group flex shrink-0 snap-start items-stretch whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] shadow-sm hover:border-[var(--primary)] transition-colors"
                   >
                     <button
                       type="button"
@@ -353,8 +345,7 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
                 ))}
               </div>
             )}
-          </CardContent>
-        </Card>
+        </div>
       )}
 
       <Card>
