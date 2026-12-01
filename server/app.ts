@@ -6,6 +6,12 @@ import { createContext } from "./context";
 
 const app = new Hono();
 
+// Internal dashboard: tell search engines never to index any response.
+app.use(async (c, next) => {
+  await next();
+  c.header("X-Robots-Tag", "noindex, nofollow");
+});
+
 // Body limit (receipts/backups can be large-ish)
 app.use(bodyLimit({ maxSize: 50 * 1024 * 1024 }));
 

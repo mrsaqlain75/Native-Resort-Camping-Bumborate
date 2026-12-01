@@ -1,2 +1,4 @@
+# Internal dashboard. Crawling is allowed only so search engines can see the
+# noindex tag (meta + X-Robots-Tag header) and drop these pages from results.
 User-agent: *
-Disallow: /
+Allow: /

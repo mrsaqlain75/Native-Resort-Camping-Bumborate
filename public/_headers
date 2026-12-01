@@ -1,0 +1,4 @@
+# Cloudflare Workers static assets: keep every page and file of the internal
+# dashboard out of search results.
+/*
+  X-Robots-Tag: noindex, nofollow
