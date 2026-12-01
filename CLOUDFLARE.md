@@ -1,6 +1,6 @@
 # Hosting on Cloudflare Workers
 
-Live: https://native-resort-camping.sadevzlabs.workers.dev
+Live: https://admin.nativeresortkalash.com (also https://native-resort-camping.sadevzlabs.workers.dev)
 Account: Sadevzlabs@gmail.com's Cloudflare account (`9e574458…`, pinned in `wrangler.jsonc`).
 
 | Piece | How it runs |
