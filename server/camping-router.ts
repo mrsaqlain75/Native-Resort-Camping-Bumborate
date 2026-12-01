@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createRouter, authedQuery } from "./middleware";
 import { getDb } from "./queries/connection";
+import { rangeStart, rangeEnd, pkLocal, pkYearStart, pkYearEnd, pkDayStart } from "./lib/business-time";
 import * as schema from "../db/schema";
 import { eq, desc, gte, lte, and, sql } from "drizzle-orm";
 
@@ -23,8 +24,8 @@ export const campingRouter = createRouter({
           .from(schema.campingSales)
           .where(
             and(
-              gte(schema.campingSales.dateTime, new Date(input.from)),
-              lte(schema.campingSales.dateTime, new Date(input.to))
+              gte(schema.campingSales.dateTime, rangeStart(input.from)),
+              lte(schema.campingSales.dateTime, rangeEnd(input.to))
             )
           )
           .orderBy(desc(schema.campingSales.dateTime));
@@ -38,7 +39,7 @@ export const campingRouter = createRouter({
           checkOut: z.string(),
           peopleCount: z.number(),
           numberOfCamps: z.number(),
-          services: z.array(z.object({ name: z.string(), price: z.number() })),
+          services: z.array(z.object({ name: z.string().trim(), price: z.number() })),
           nights: z.number(),
           spotTotal: z.number(),
           servicesTotal: z.number(),
@@ -90,8 +91,7 @@ export const campingRouter = createRouter({
 
     todaySummary: authedQuery.query(async () => {
       const db = getDb();
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const today = pkDayStart();
       const rows = await db
         .select({
           total: sql<number>`COALESCE(SUM(${schema.campingSales.totalAmount}), 0)::float`,
@@ -114,8 +114,8 @@ export const campingRouter = createRouter({
           .from(schema.campingSales)
           .where(
             and(
-              gte(schema.campingSales.dateTime, new Date(input.from)),
-              lte(schema.campingSales.dateTime, new Date(input.to))
+              gte(schema.campingSales.dateTime, rangeStart(input.from)),
+              lte(schema.campingSales.dateTime, rangeEnd(input.to))
             )
           );
         return rows[0];
@@ -127,19 +127,19 @@ export const campingRouter = createRouter({
         const db = getDb();
         const rows = await db
           .select({
-            date: sql<string>`to_char(${schema.campingSales.dateTime}, 'YYYY-MM-DD')`,
+            date: sql<string>`to_char(${pkLocal(schema.campingSales.dateTime)}, 'YYYY-MM-DD')`,
             total: sql<number>`COALESCE(SUM(${schema.campingSales.totalAmount}), 0)::float`,
             count: sql<number>`COUNT(*)::int`,
           })
           .from(schema.campingSales)
           .where(
             and(
-              gte(schema.campingSales.dateTime, new Date(input.from)),
-              lte(schema.campingSales.dateTime, new Date(input.to))
+              gte(schema.campingSales.dateTime, rangeStart(input.from)),
+              lte(schema.campingSales.dateTime, rangeEnd(input.to))
             )
           )
-          .groupBy(sql`to_char(${schema.campingSales.dateTime}, 'YYYY-MM-DD')`)
-          .orderBy(sql`to_char(${schema.campingSales.dateTime}, 'YYYY-MM-DD')`);
+          .groupBy(sql`to_char(${pkLocal(schema.campingSales.dateTime)}, 'YYYY-MM-DD')`)
+          .orderBy(sql`to_char(${pkLocal(schema.campingSales.dateTime)}, 'YYYY-MM-DD')`);
         return rows;
       }),
 
@@ -147,11 +147,11 @@ export const campingRouter = createRouter({
       .input(z.object({ year: z.number() }))
       .query(async ({ input }) => {
         const db = getDb();
-        const from = new Date(input.year, 0, 1);
-        const to = new Date(input.year + 1, 0, 1);
+        const from = pkYearStart(input.year);
+        const to = pkYearEnd(input.year);
         const rows = await db
           .select({
-            month: sql<number>`EXTRACT(MONTH FROM ${schema.campingSales.dateTime})::int`,
+            month: sql<number>`EXTRACT(MONTH FROM ${pkLocal(schema.campingSales.dateTime)})::int`,
             total: sql<number>`COALESCE(SUM(${schema.campingSales.totalAmount}), 0)::float`,
             count: sql<number>`COUNT(*)::int`,
           })
@@ -162,8 +162,8 @@ export const campingRouter = createRouter({
               lte(schema.campingSales.dateTime, to)
             )
           )
-          .groupBy(sql`EXTRACT(MONTH FROM ${schema.campingSales.dateTime})`)
-          .orderBy(sql`EXTRACT(MONTH FROM ${schema.campingSales.dateTime})`);
+          .groupBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.campingSales.dateTime)})`)
+          .orderBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.campingSales.dateTime)})`);
         return rows;
       }),
 
@@ -176,7 +176,7 @@ export const campingRouter = createRouter({
           checkOut: z.string(),
           peopleCount: z.number(),
           numberOfCamps: z.number(),
-          services: z.array(z.object({ name: z.string(), price: z.number() })),
+          services: z.array(z.object({ name: z.string().trim(), price: z.number() })),
           nights: z.number(),
           spotTotal: z.number(),
           servicesTotal: z.number(),
@@ -219,13 +219,13 @@ export const campingRouter = createRouter({
       const db = getDb();
       const rows = await db
         .select({
-          year: sql<number>`EXTRACT(YEAR FROM ${schema.campingSales.dateTime})::int`,
+          year: sql<number>`EXTRACT(YEAR FROM ${pkLocal(schema.campingSales.dateTime)})::int`,
           total: sql<number>`COALESCE(SUM(${schema.campingSales.totalAmount}), 0)::float`,
           count: sql<number>`COUNT(*)::int`,
         })
         .from(schema.campingSales)
-        .groupBy(sql`EXTRACT(YEAR FROM ${schema.campingSales.dateTime})`)
-        .orderBy(sql`EXTRACT(YEAR FROM ${schema.campingSales.dateTime})`);
+        .groupBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.campingSales.dateTime)})`)
+        .orderBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.campingSales.dateTime)})`);
       return rows;
     }),
   },

@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { trpc } from "@/providers/trpc";
+import { toPkInput, pkInputToIso } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,7 +44,7 @@ export default function AddCampingSale({ campingSaleToEdit, onClose }: AddCampin
   const [discountValue, setDiscountValue] = useState(0);
   const [taxPercent, setTaxPercent] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "e_transaction">("cash");
-  const [dateTime, setDateTime] = useState(new Date().toISOString().slice(0, 16));
+  const [dateTime, setDateTime] = useState(() => toPkInput());
   const [note, setNote] = useState("");
   const [receiptData, setReceiptData] = useState<any>(null);
 
@@ -69,11 +70,7 @@ export default function AddCampingSale({ campingSaleToEdit, onClose }: AddCampin
       setDiscountValue(campingSaleToEdit.discountValue ? Number(campingSaleToEdit.discountValue) : 0);
       setTaxPercent(campingSaleToEdit.taxPercent ? Number(campingSaleToEdit.taxPercent) : 0);
       setPaymentMethod(campingSaleToEdit.paymentMethod || "cash");
-      const dateTimeValue = campingSaleToEdit.dateTime 
-        ? typeof campingSaleToEdit.dateTime === "string" 
-          ? campingSaleToEdit.dateTime.slice(0, 16)
-          : new Date(campingSaleToEdit.dateTime).toISOString().slice(0, 16)
-        : new Date().toISOString().slice(0, 16);
+      const dateTimeValue = campingSaleToEdit.dateTime ? toPkInput(campingSaleToEdit.dateTime) : toPkInput();
       setDateTime(dateTimeValue);
       setNote(campingSaleToEdit.note || "");
     }
@@ -169,7 +166,7 @@ export default function AddCampingSale({ campingSaleToEdit, onClose }: AddCampin
     setDiscountValue(0);
     setTaxPercent(0);
     setPaymentMethod("cash");
-    setDateTime(new Date().toISOString().slice(0, 16));
+    setDateTime(toPkInput());
     setNote("");
   };
 
@@ -198,7 +195,7 @@ export default function AddCampingSale({ campingSaleToEdit, onClose }: AddCampin
       discountValue,
       taxPercent,
       paymentMethod,
-      dateTime,
+      dateTime: pkInputToIso(dateTime),
       note: note || undefined,
     };
 

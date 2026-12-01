@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createRouter, authedQuery } from "./middleware";
 import { getDb } from "./queries/connection";
+import { rangeStart, rangeEnd, pkLocal, pkYearStart, pkYearEnd, pkDayStart } from "./lib/business-time";
 import * as schema from "../db/schema";
 import { eq, desc, gte, lte, and, sql } from "drizzle-orm";
 
@@ -19,8 +20,8 @@ export const salesRouter = createRouter({
         .from(schema.sales)
         .where(
           and(
-            gte(schema.sales.dateTime, new Date(input.from)),
-            lte(schema.sales.dateTime, new Date(input.to))
+            gte(schema.sales.dateTime, rangeStart(input.from)),
+            lte(schema.sales.dateTime, rangeEnd(input.to))
           )
         )
         .orderBy(desc(schema.sales.dateTime));
@@ -32,7 +33,7 @@ export const salesRouter = createRouter({
         customerName: z.string().optional().default("Walk-in Customer"),
         items: z.array(
           z.object({
-            name: z.string(),
+            name: z.string().trim(),
             quantity: z.number(),
             unitPrice: z.number(),
             total: z.number(),
@@ -91,8 +92,7 @@ export const salesRouter = createRouter({
 
   todaySummary: authedQuery.query(async () => {
     const db = getDb();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = pkDayStart();
     const rows = await db
       .select({
         total: sql<number>`COALESCE(SUM(${schema.sales.totalAmount}), 0)::float`,
@@ -115,8 +115,8 @@ export const salesRouter = createRouter({
         .from(schema.sales)
         .where(
           and(
-            gte(schema.sales.dateTime, new Date(input.from)),
-            lte(schema.sales.dateTime, new Date(input.to))
+            gte(schema.sales.dateTime, rangeStart(input.from)),
+            lte(schema.sales.dateTime, rangeEnd(input.to))
           )
         );
       return rows[0];
@@ -128,19 +128,19 @@ export const salesRouter = createRouter({
       const db = getDb();
       const rows = await db
         .select({
-          date: sql<string>`to_char(${schema.sales.dateTime}, 'YYYY-MM-DD')`,
+          date: sql<string>`to_char(${pkLocal(schema.sales.dateTime)}, 'YYYY-MM-DD')`,
           total: sql<number>`COALESCE(SUM(${schema.sales.totalAmount}), 0)::float`,
           count: sql<number>`COUNT(*)::int`,
         })
         .from(schema.sales)
         .where(
           and(
-            gte(schema.sales.dateTime, new Date(input.from)),
-            lte(schema.sales.dateTime, new Date(input.to))
+            gte(schema.sales.dateTime, rangeStart(input.from)),
+            lte(schema.sales.dateTime, rangeEnd(input.to))
           )
         )
-        .groupBy(sql`to_char(${schema.sales.dateTime}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${schema.sales.dateTime}, 'YYYY-MM-DD')`);
+        .groupBy(sql`to_char(${pkLocal(schema.sales.dateTime)}, 'YYYY-MM-DD')`)
+        .orderBy(sql`to_char(${pkLocal(schema.sales.dateTime)}, 'YYYY-MM-DD')`);
       return rows;
     }),
 
@@ -151,7 +151,7 @@ export const salesRouter = createRouter({
         customerName: z.string().optional(),
         items: z.array(
           z.object({
-            name: z.string(),
+            name: z.string().trim(),
             quantity: z.number(),
             unitPrice: z.number(),
             total: z.number(),
@@ -191,11 +191,11 @@ export const salesRouter = createRouter({
     .input(z.object({ year: z.number() }))
     .query(async ({ input }) => {
       const db = getDb();
-      const from = new Date(input.year, 0, 1);
-      const to = new Date(input.year + 1, 0, 1);
+      const from = pkYearStart(input.year);
+      const to = pkYearEnd(input.year);
       const rows = await db
         .select({
-          month: sql<number>`EXTRACT(MONTH FROM ${schema.sales.dateTime})::int`,
+          month: sql<number>`EXTRACT(MONTH FROM ${pkLocal(schema.sales.dateTime)})::int`,
           total: sql<number>`COALESCE(SUM(${schema.sales.totalAmount}), 0)::float`,
           count: sql<number>`COUNT(*)::int`,
         })
@@ -206,8 +206,8 @@ export const salesRouter = createRouter({
             lte(schema.sales.dateTime, to)
           )
         )
-        .groupBy(sql`EXTRACT(MONTH FROM ${schema.sales.dateTime})`)
-        .orderBy(sql`EXTRACT(MONTH FROM ${schema.sales.dateTime})`);
+        .groupBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.sales.dateTime)})`)
+        .orderBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.sales.dateTime)})`);
       return rows;
     }),
 
@@ -215,13 +215,13 @@ export const salesRouter = createRouter({
     const db = getDb();
     const rows = await db
       .select({
-        year: sql<number>`EXTRACT(YEAR FROM ${schema.sales.dateTime})::int`,
+        year: sql<number>`EXTRACT(YEAR FROM ${pkLocal(schema.sales.dateTime)})::int`,
         total: sql<number>`COALESCE(SUM(${schema.sales.totalAmount}), 0)::float`,
         count: sql<number>`COUNT(*)::int`,
       })
       .from(schema.sales)
-      .groupBy(sql`EXTRACT(YEAR FROM ${schema.sales.dateTime})`)
-      .orderBy(sql`EXTRACT(YEAR FROM ${schema.sales.dateTime})`);
+      .groupBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.sales.dateTime)})`)
+      .orderBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.sales.dateTime)})`);
     return rows;
   }),
 
@@ -230,7 +230,9 @@ export const salesRouter = createRouter({
       z.object({
         from: z.string(),
         to: z.string(),
-        limit: z.number().default(10),
+        // Omit to get every item (the page shows all of them so the
+        // column adds up to the period's gross sales).
+        limit: z.number().optional(),
       })
     )
     .query(async ({ input }) => {
@@ -240,33 +242,73 @@ export const salesRouter = createRouter({
         .from(schema.sales)
         .where(
           and(
-            gte(schema.sales.dateTime, new Date(input.from)),
-            lte(schema.sales.dateTime, new Date(input.to))
+            gte(schema.sales.dateTime, rangeStart(input.from)),
+            lte(schema.sales.dateTime, rangeEnd(input.to))
           )
         );
 
+      // Merge names that differ only by spacing/capitals ("Nan " / "Nan",
+      // "Beef burger" / "Beef Burger"); show the most-used spelling.
       const itemMap = new Map<
         string,
-        { name: string; quantity: number; revenue: number }
+        { name: string; quantity: number; revenue: number; spellings: Map<string, number> }
       >();
       for (const sale of rows) {
         for (const item of sale.items) {
-          const existing = itemMap.get(item.name);
-          if (existing) {
-            existing.quantity += item.quantity;
-            existing.revenue += item.total;
-          } else {
-            itemMap.set(item.name, {
-              name: item.name,
-              quantity: item.quantity,
-              revenue: item.total,
-            });
-          }
+          const display = item.name.trim().replace(/\s+/g, " ");
+          const key = display.toLowerCase();
+          const entry = itemMap.get(key) ?? {
+            name: display,
+            quantity: 0,
+            revenue: 0,
+            spellings: new Map<string, number>(),
+          };
+          entry.quantity += Number(item.quantity) || 0;
+          entry.revenue += Number(item.total) || 0;
+          entry.spellings.set(display, (entry.spellings.get(display) ?? 0) + (Number(item.quantity) || 0));
+          itemMap.set(key, entry);
         }
       }
 
-      return Array.from(itemMap.values())
-        .sort((a, b) => b.revenue - a.revenue)
-        .slice(0, input.limit);
+      const ranked = Array.from(itemMap.values())
+        .map(({ spellings, ...rest }) => ({
+          ...rest,
+          name: [...spellings.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? rest.name,
+        }))
+        .sort((a, b) => b.revenue - a.revenue);
+      return input.limit ? ranked.slice(0, input.limit) : ranked;
+    }),
+
+  // Gross item sales, discounts, tax and net received for a period, so item
+  // rankings (gross) reconcile with Income (net).
+  salesTotals: authedQuery
+    .input(z.object({ from: z.string(), to: z.string() }))
+    .query(async ({ input }) => {
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(schema.sales)
+        .where(
+          and(
+            gte(schema.sales.dateTime, rangeStart(input.from)),
+            lte(schema.sales.dateTime, rangeEnd(input.to))
+          )
+        );
+      let gross = 0;
+      let discounts = 0;
+      let tax = 0;
+      let net = 0;
+      for (const sale of rows) {
+        const saleGross = sale.items.reduce((s, i) => s + (Number(i.total) || 0), 0);
+        const dv = Number(sale.discountValue ?? 0);
+        const discount =
+          sale.discountType === "percentage" ? (saleGross * dv) / 100 : Math.min(dv, saleGross);
+        gross += saleGross;
+        discounts += discount;
+        tax += ((saleGross - discount) * Number(sale.taxPercent ?? 0)) / 100;
+        net += Number(sale.totalAmount);
+      }
+      const r = (n: number) => Math.round(n * 100) / 100;
+      return { gross: r(gross), discounts: r(discounts), tax: r(tax), net: r(net), count: rows.length };
     }),
 });

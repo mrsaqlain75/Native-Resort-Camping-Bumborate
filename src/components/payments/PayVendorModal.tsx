@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { trpc } from "@/providers/trpc";
+import { toPkInput, pkInputToIso } from "@/lib/pk-time";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,7 +46,7 @@ export default function PayVendorModal({
   const initial = defaultAmount ?? maxAmount;
   const [amount, setAmount] = useState(() => (initial > 0.005 ? initial.toFixed(2) : ""));
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "online">("cash");
-  const [dateTime, setDateTime] = useState(() => new Date().toISOString().slice(0, 16));
+  const [dateTime, setDateTime] = useState(() => toPkInput());
   const [note, setNote] = useState("");
   const [amountError, setAmountError] = useState("");
 
@@ -76,7 +77,7 @@ export default function PayVendorModal({
       vendorName: vendor,
       amount: value,
       paymentMethod,
-      dateTime: dateTime ? new Date(dateTime).toISOString() : undefined,
+      dateTime: dateTime ? pkInputToIso(dateTime) : undefined,
       note: note.trim() || undefined,
     });
   };

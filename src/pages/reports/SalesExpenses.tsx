@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { trpc } from "@/providers/trpc";
+import { pkToday, pkDate, weekStartYmd, monthStartYmd } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -150,32 +151,29 @@ export default function SalesExpenses() {
     }
 
     if (dateFilter !== "all") {
-      const now = new Date();
-      let startDate: Date;
-      let endDate: Date = new Date();
+      // Compare Pakistan calendar dates ("YYYY-MM-DD"), both ends inclusive.
+      const today = pkToday();
+      let startDay: string;
+      let endDay: string = today;
 
       if (dateFilter === "today") {
-        startDate = new Date(now.setHours(0, 0, 0, 0));
-        endDate = new Date(now.setHours(23, 59, 59, 999));
+        startDay = today;
       } else if (dateFilter === "week") {
-        const day = now.getDay();
-        startDate = new Date(now);
-        startDate.setDate(now.getDate() - day);
-        startDate.setHours(0, 0, 0, 0);
+        startDay = weekStartYmd(today);
       } else if (dateFilter === "month") {
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+        startDay = monthStartYmd(today);
       } else if (dateFilter === "year") {
-        startDate = new Date(now.getFullYear(), 0, 1);
+        startDay = `${today.slice(0, 4)}-01-01`;
       } else if (dateFilter === "custom" && customStartDate && customEndDate) {
-        startDate = new Date(customStartDate);
-        endDate = new Date(customEndDate);
+        startDay = customStartDate;
+        endDay = customEndDate;
       } else {
         return records;
       }
 
       records = records.filter((record) => {
-        const recordDate = new Date(record.dateTime);
-        return recordDate >= startDate && recordDate <= endDate;
+        const day = pkDate(record.dateTime);
+        return day >= startDay && day <= endDay;
       });
     }
 

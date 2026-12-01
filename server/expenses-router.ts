@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createRouter, authedQuery } from "./middleware";
 import { getDb } from "./queries/connection";
+import { rangeStart, rangeEnd, pkLocal, pkYearStart, pkYearEnd, pkDayStart } from "./lib/business-time";
 import * as schema from "../db/schema";
 import { eq, desc, gte, lte, and, sql } from "drizzle-orm";
 
@@ -30,8 +31,8 @@ export const expensesRouter = createRouter({
         .from(schema.expenses)
         .where(
           and(
-            gte(schema.expenses.dateTime, new Date(input.from)),
-            lte(schema.expenses.dateTime, new Date(input.to))
+            gte(schema.expenses.dateTime, rangeStart(input.from)),
+            lte(schema.expenses.dateTime, rangeEnd(input.to))
           )
         )
         .orderBy(desc(schema.expenses.dateTime));
@@ -40,7 +41,7 @@ export const expensesRouter = createRouter({
   create: authedQuery
     .input(
       z.object({
-        name: z.string().min(1),
+        name: z.string().trim().min(1),
         amount: z.number(),
         quantity: z.number().int().min(0).default(0),
         total: z.number().default(0),
@@ -85,7 +86,7 @@ export const expensesRouter = createRouter({
       z.object({
         expenses: z.array(
           z.object({
-            name: z.string().min(1),
+            name: z.string().trim().min(1),
             amount: z.number(),
             quantity: z.number().int().min(0).default(0),
             total: z.number().default(0),
@@ -138,7 +139,7 @@ export const expensesRouter = createRouter({
     .input(
       z.object({
         id: z.number(),
-        name: z.string(),
+        name: z.string().trim(),
         amount: z.number(),
         quantity: z.number().int().min(0).optional(),
         total: z.number().optional(),
@@ -183,8 +184,7 @@ export const expensesRouter = createRouter({
 
   todaySummary: authedQuery.query(async () => {
     const db = getDb();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = pkDayStart();
     const rows = await db
       .select({
         total: sql<number>`COALESCE(SUM(${schema.expenses.total}), 0)::float`,
@@ -207,8 +207,8 @@ export const expensesRouter = createRouter({
         .from(schema.expenses)
         .where(
           and(
-            gte(schema.expenses.dateTime, new Date(input.from)),
-            lte(schema.expenses.dateTime, new Date(input.to))
+            gte(schema.expenses.dateTime, rangeStart(input.from)),
+            lte(schema.expenses.dateTime, rangeEnd(input.to))
           )
         );
       return rows[0];
@@ -220,19 +220,19 @@ export const expensesRouter = createRouter({
       const db = getDb();
       const rows = await db
         .select({
-          date: sql<string>`to_char(${schema.expenses.dateTime}, 'YYYY-MM-DD')`,
+          date: sql<string>`to_char(${pkLocal(schema.expenses.dateTime)}, 'YYYY-MM-DD')`,
           total: sql<number>`COALESCE(SUM(${schema.expenses.total}), 0)::float`,
           count: sql<number>`COUNT(*)::int`,
         })
         .from(schema.expenses)
         .where(
           and(
-            gte(schema.expenses.dateTime, new Date(input.from)),
-            lte(schema.expenses.dateTime, new Date(input.to))
+            gte(schema.expenses.dateTime, rangeStart(input.from)),
+            lte(schema.expenses.dateTime, rangeEnd(input.to))
           )
         )
-        .groupBy(sql`to_char(${schema.expenses.dateTime}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${schema.expenses.dateTime}, 'YYYY-MM-DD')`);
+        .groupBy(sql`to_char(${pkLocal(schema.expenses.dateTime)}, 'YYYY-MM-DD')`)
+        .orderBy(sql`to_char(${pkLocal(schema.expenses.dateTime)}, 'YYYY-MM-DD')`);
       return rows;
     }),
 
@@ -240,11 +240,11 @@ export const expensesRouter = createRouter({
     .input(z.object({ year: z.number() }))
     .query(async ({ input }) => {
       const db = getDb();
-      const from = new Date(input.year, 0, 1);
-      const to = new Date(input.year + 1, 0, 1);
+      const from = pkYearStart(input.year);
+      const to = pkYearEnd(input.year);
       const rows = await db
         .select({
-          month: sql<number>`EXTRACT(MONTH FROM ${schema.expenses.dateTime})::int`,
+          month: sql<number>`EXTRACT(MONTH FROM ${pkLocal(schema.expenses.dateTime)})::int`,
           total: sql<number>`COALESCE(SUM(${schema.expenses.total}), 0)::float`,
           count: sql<number>`COUNT(*)::int`,
         })
@@ -255,8 +255,8 @@ export const expensesRouter = createRouter({
             lte(schema.expenses.dateTime, to)
           )
         )
-        .groupBy(sql`EXTRACT(MONTH FROM ${schema.expenses.dateTime})`)
-        .orderBy(sql`EXTRACT(MONTH FROM ${schema.expenses.dateTime})`);
+        .groupBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.expenses.dateTime)})`)
+        .orderBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.expenses.dateTime)})`);
       return rows;
     }),
 
@@ -264,13 +264,13 @@ export const expensesRouter = createRouter({
     const db = getDb();
     const rows = await db
       .select({
-        year: sql<number>`EXTRACT(YEAR FROM ${schema.expenses.dateTime})::int`,
+        year: sql<number>`EXTRACT(YEAR FROM ${pkLocal(schema.expenses.dateTime)})::int`,
         total: sql<number>`COALESCE(SUM(${schema.expenses.total}), 0)::float`,
         count: sql<number>`COUNT(*)::int`,
       })
       .from(schema.expenses)
-      .groupBy(sql`EXTRACT(YEAR FROM ${schema.expenses.dateTime})`)
-      .orderBy(sql`EXTRACT(YEAR FROM ${schema.expenses.dateTime})`);
+      .groupBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.expenses.dateTime)})`)
+      .orderBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.expenses.dateTime)})`);
     return rows;
   }),
 
@@ -287,8 +287,8 @@ export const expensesRouter = createRouter({
         .from(schema.expenses)
         .where(
           and(
-            gte(schema.expenses.dateTime, new Date(input.from)),
-            lte(schema.expenses.dateTime, new Date(input.to))
+            gte(schema.expenses.dateTime, rangeStart(input.from)),
+            lte(schema.expenses.dateTime, rangeEnd(input.to))
           )
         )
         .groupBy(schema.expenses.category);

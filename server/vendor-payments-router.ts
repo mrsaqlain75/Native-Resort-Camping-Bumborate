@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { createRouter, authedQuery } from "./middleware";
 import { getDb } from "./queries/connection";
+import { pkMonthBounds, pkDayStartOf, pkDayEndOf } from "./lib/business-time";
 import * as schema from "../db/schema";
 import { sql, eq, desc, isNotNull, and, gte, lt } from "drizzle-orm";
 
@@ -211,9 +212,8 @@ export const vendorPaymentsRouter = createRouter({
     .input(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/, "Month must be YYYY-MM") }))
     .query(async ({ input }) => {
       const db = getDb();
-      const monthStart = new Date(`${input.month}-01T00:00:00.000Z`);
-      const monthEnd = new Date(monthStart);
-      monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1);
+      // Pakistan calendar month [start, end).
+      const { start: monthStart, end: monthEnd } = pkMonthBounds(input.month);
 
       const vendorNames = await registeredVendorNames(db);
       return buildPayableList(db, vendorNames, monthStart, monthEnd);
@@ -231,8 +231,9 @@ export const vendorPaymentsRouter = createRouter({
     )
     .query(async ({ input }) => {
       const db = getDb();
-      const start = new Date(`${input.from}T00:00:00.000Z`);
-      const end = new Date(`${input.to}T23:59:59.999Z`);
+      // Pakistan days, inclusive: [start of `from`, start of the day after `to`).
+      const start = pkDayStartOf(input.from);
+      const end = new Date(pkDayEndOf(input.to).getTime() + 1);
 
       const vendorNames = await registeredVendorNames(db);
       return buildPayableList(db, vendorNames, start, end);

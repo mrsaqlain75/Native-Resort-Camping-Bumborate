@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, Award } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
-import { startOfWeek, endOfWeek, startOfMonth, endOfMonth, startOfYear, endOfYear, subWeeks, subMonths, subYears } from "date-fns";
+import { pkToday, addDaysYmd, weekStartYmd, monthStartYmd, monthEndYmd } from "@/lib/pk-time";
 import * as XLSX from "xlsx";
 
 function exportToExcel(data: unknown[], filename: string) {
@@ -20,28 +20,28 @@ export default function SellingRankings() {
   const [period, setPeriod] = useState<"weekly" | "monthly" | "yearly">("monthly");
   const [offset, setOffset] = useState(0);
 
-  const today = new Date();
+  // Whole Pakistan days, first and last day inclusive.
+  const today = pkToday();
   let from = "";
   let to = "";
 
   if (period === "weekly") {
-    const s = startOfWeek(subWeeks(today, offset), { weekStartsOn: 0 });
-    const e = endOfWeek(subWeeks(today, offset), { weekStartsOn: 0 });
-    from = s.toISOString().split("T")[0];
-    to = e.toISOString().split("T")[0];
+    from = weekStartYmd(addDaysYmd(today, -7 * offset));
+    to = addDaysYmd(from, 6);
   } else if (period === "monthly") {
-    const s = startOfMonth(subMonths(today, offset));
-    const e = endOfMonth(subMonths(today, offset));
-    from = s.toISOString().split("T")[0];
-    to = e.toISOString().split("T")[0];
+    from = monthStartYmd(today, -offset);
+    to = monthEndYmd(today, -offset);
   } else {
-    const s = startOfYear(subYears(today, offset));
-    const e = endOfYear(subYears(today, offset));
-    from = s.toISOString().split("T")[0];
-    to = e.toISOString().split("T")[0];
+    const year = Number(today.slice(0, 4)) - offset;
+    from = `${year}-01-01`;
+    to = `${year}-12-31`;
   }
 
-  const { data: rankings } = trpc.sales.sellingRankings.useQuery({ from, to, limit: 20 });
+  // Every item sold in the period (no top-N cut), so the column adds up.
+  const { data: rankings } = trpc.sales.sellingRankings.useQuery({ from, to });
+  const { data: totals } = trpc.sales.salesTotals.useQuery({ from, to });
+  const itemsTotal = (rankings || []).reduce((sum, r) => sum + r.revenue, 0);
+  const rs = (n: number) => `Rs. ${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 
   const chartData = (rankings || []).slice(0, 10).map((r) => ({
     name: r.name.length > 20 ? r.name.slice(0, 20) + "..." : r.name,
@@ -50,7 +50,19 @@ export default function SellingRankings() {
   }));
 
   const handleExport = () => {
-    exportToExcel(rankings || [], `Selling_Rankings_${period}_${offset}.xlsx`);
+    const rows: Record<string, string | number>[] = (rankings || []).map((r, i) => ({
+      rank: i + 1,
+      name: r.name,
+      quantity: r.quantity,
+      revenue: r.revenue,
+    }));
+    if (totals) {
+      rows.push({ rank: "", name: "Gross item sales", quantity: "", revenue: totals.gross });
+      rows.push({ rank: "", name: "Discounts", quantity: "", revenue: -totals.discounts });
+      if (totals.tax) rows.push({ rank: "", name: "Tax", quantity: "", revenue: totals.tax });
+      rows.push({ rank: "", name: "Net received (matches Total Income)", quantity: "", revenue: totals.net });
+    }
+    exportToExcel(rows, `Selling_Rankings_${from}_to_${to}.xlsx`);
   };
 
   return (
@@ -61,7 +73,9 @@ export default function SellingRankings() {
             <Award className="h-6 w-6 text-[var(--primary)]" />
             Selling Rankings
           </h1>
-          <p className="text-sm text-[var(--muted-foreground)]">Top selling items by revenue</p>
+          <p className="text-sm text-[var(--muted-foreground)]">
+            Items sold by revenue, {from} to {to}. Revenue is before discounts.
+          </p>
         </div>
         <div className="flex gap-2">
           <Select value={period} onValueChange={(v) => { setPeriod(v as typeof period); setOffset(0); }}>
@@ -118,6 +132,36 @@ export default function SellingRankings() {
                   ))}
                   {(!rankings || rankings.length === 0) && (
                     <TableRow><TableCell colSpan={4} className="text-center text-[var(--muted-foreground)]">No sales data for this period</TableCell></TableRow>
+                  )}
+                  {rankings && rankings.length > 0 && totals && (
+                    <>
+                      <TableRow className="border-t-2">
+                        <TableCell />
+                        <TableCell className="font-semibold">Gross item sales</TableCell>
+                        <TableCell />
+                        <TableCell className="text-right font-semibold">{rs(itemsTotal)}</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell />
+                        <TableCell className="text-[var(--muted-foreground)]">Discounts given</TableCell>
+                        <TableCell />
+                        <TableCell className="text-right text-[var(--negative)]">− {rs(totals.discounts)}</TableCell>
+                      </TableRow>
+                      {totals.tax > 0 && (
+                        <TableRow>
+                          <TableCell />
+                          <TableCell className="text-[var(--muted-foreground)]">Tax</TableCell>
+                          <TableCell />
+                          <TableCell className="text-right">+ {rs(totals.tax)}</TableCell>
+                        </TableRow>
+                      )}
+                      <TableRow>
+                        <TableCell />
+                        <TableCell className="font-bold">Net received <span className="font-normal text-xs text-[var(--muted-foreground)]">(same as Total Income)</span></TableCell>
+                        <TableCell />
+                        <TableCell className="text-right font-bold text-[var(--primary)]">{rs(totals.net)}</TableCell>
+                      </TableRow>
+                    </>
                   )}
                 </TableBody>
               </Table>

@@ -26,7 +26,7 @@ export const menuRouter = createRouter({
   create: authedQuery
     .input(
       z.object({
-        name: z.string().min(1),
+        name: z.string().trim().min(1),
         category: z.string().min(1),
         price: z.string().or(z.number()),
         stockCount: z.number().optional(),
@@ -48,7 +48,7 @@ export const menuRouter = createRouter({
     .input(
       z.object({
         id: z.number(),
-        name: z.string().min(1),
+        name: z.string().trim().min(1),
         category: z.string().min(1),
         price: z.string().or(z.number()),
         stockCount: z.number().optional(),

@@ -537,7 +537,7 @@ var menuRouter = createRouter({
   }),
   create: authedQuery.input(
     z4.object({
-      name: z4.string().min(1),
+      name: z4.string().trim().min(1),
       category: z4.string().min(1),
       price: z4.string().or(z4.number()),
       stockCount: z4.number().optional()
@@ -556,7 +556,7 @@ var menuRouter = createRouter({
   update: authedQuery.input(
     z4.object({
       id: z4.number(),
-      name: z4.string().min(1),
+      name: z4.string().trim().min(1),
       category: z4.string().min(1),
       price: z4.string().or(z4.number()),
       stockCount: z4.number().optional(),
@@ -588,7 +588,56 @@ var menuRouter = createRouter({
 
 // server/sales-router.ts
 import { z as z5 } from "zod";
-import { eq as eq3, desc as desc2, gte, lte, and, sql as sql2 } from "drizzle-orm";
+
+// server/lib/business-time.ts
+import { sql as sql2 } from "drizzle-orm";
+var BUSINESS_TZ = "Asia/Karachi";
+var OFFSET_MS = 5 * 60 * 60 * 1e3;
+var DAY_MS = 24 * 60 * 60 * 1e3;
+var BARE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+function pkDayStartOf(ymd) {
+  return new Date(Date.parse(`${ymd}T00:00:00.000Z`) - OFFSET_MS);
+}
+function pkDayEndOf(ymd) {
+  return new Date(pkDayStartOf(ymd).getTime() + DAY_MS - 1);
+}
+function rangeStart(value) {
+  return BARE_DATE.test(value) ? pkDayStartOf(value) : new Date(value);
+}
+function rangeEnd(value) {
+  return BARE_DATE.test(value) ? pkDayEndOf(value) : new Date(value);
+}
+function pkYmd(at = /* @__PURE__ */ new Date()) {
+  return new Date(at.getTime() + OFFSET_MS).toISOString().slice(0, 10);
+}
+function pkDayStart(at = /* @__PURE__ */ new Date()) {
+  return pkDayStartOf(pkYmd(at));
+}
+function pkWeekStart(at = /* @__PURE__ */ new Date()) {
+  const dayStart = pkDayStart(at);
+  const weekday = new Date(dayStart.getTime() + OFFSET_MS).getUTCDay();
+  return new Date(dayStart.getTime() - weekday * DAY_MS);
+}
+function pkMonthStart(at = /* @__PURE__ */ new Date()) {
+  return pkDayStartOf(`${pkYmd(at).slice(0, 7)}-01`);
+}
+function pkYearStart(year) {
+  return pkDayStartOf(`${year}-01-01`);
+}
+function pkYearEnd(year) {
+  return new Date(pkYearStart(year + 1).getTime() - 1);
+}
+function pkMonthBounds(month) {
+  const [y, m] = month.split("-").map(Number);
+  const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+  return { start: pkDayStartOf(`${month}-01`), end: pkDayStartOf(`${next}-01`) };
+}
+function pkLocal(column) {
+  return sql2`((${column}) AT TIME ZONE 'UTC' AT TIME ZONE ${sql2.raw(`'${BUSINESS_TZ}'`)})`;
+}
+
+// server/sales-router.ts
+import { eq as eq3, desc as desc2, gte, lte, and, sql as sql3 } from "drizzle-orm";
 var salesRouter = createRouter({
   list: authedQuery.query(async () => {
     const db = getDb();
@@ -598,8 +647,8 @@ var salesRouter = createRouter({
     const db = getDb();
     return db.select().from(sales).where(
       and(
-        gte(sales.dateTime, new Date(input.from)),
-        lte(sales.dateTime, new Date(input.to))
+        gte(sales.dateTime, rangeStart(input.from)),
+        lte(sales.dateTime, rangeEnd(input.to))
       )
     ).orderBy(desc2(sales.dateTime));
   }),
@@ -608,7 +657,7 @@ var salesRouter = createRouter({
       customerName: z5.string().optional().default("Walk-in Customer"),
       items: z5.array(
         z5.object({
-          name: z5.string(),
+          name: z5.string().trim(),
           quantity: z5.number(),
           unitPrice: z5.number(),
           total: z5.number()
@@ -652,23 +701,22 @@ var salesRouter = createRouter({
   }),
   todaySummary: authedQuery.query(async () => {
     const db = getDb();
-    const today = /* @__PURE__ */ new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = pkDayStart();
     const rows = await db.select({
-      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      total: sql3`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(sales).where(gte(sales.dateTime, today));
     return rows[0];
   }),
   summaryByDateRange: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      total: sql3`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(sales).where(
       and(
-        gte(sales.dateTime, new Date(input.from)),
-        lte(sales.dateTime, new Date(input.to))
+        gte(sales.dateTime, rangeStart(input.from)),
+        lte(sales.dateTime, rangeEnd(input.to))
       )
     );
     return rows[0];
@@ -676,15 +724,15 @@ var salesRouter = createRouter({
   dailyBreakdown: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      date: sql2`to_char(${sales.dateTime}, 'YYYY-MM-DD')`,
-      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      date: sql3`to_char(${pkLocal(sales.dateTime)}, 'YYYY-MM-DD')`,
+      total: sql3`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(sales).where(
       and(
-        gte(sales.dateTime, new Date(input.from)),
-        lte(sales.dateTime, new Date(input.to))
+        gte(sales.dateTime, rangeStart(input.from)),
+        lte(sales.dateTime, rangeEnd(input.to))
       )
-    ).groupBy(sql2`to_char(${sales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql2`to_char(${sales.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql3`to_char(${pkLocal(sales.dateTime)}, 'YYYY-MM-DD')`).orderBy(sql3`to_char(${pkLocal(sales.dateTime)}, 'YYYY-MM-DD')`);
     return rows;
   }),
   update: authedQuery.input(
@@ -693,7 +741,7 @@ var salesRouter = createRouter({
       customerName: z5.string().optional(),
       items: z5.array(
         z5.object({
-          name: z5.string(),
+          name: z5.string().trim(),
           quantity: z5.number(),
           unitPrice: z5.number(),
           total: z5.number()
@@ -726,66 +774,99 @@ var salesRouter = createRouter({
   }),
   monthlyBreakdown: authedQuery.input(z5.object({ year: z5.number() })).query(async ({ input }) => {
     const db = getDb();
-    const from = new Date(input.year, 0, 1);
-    const to = new Date(input.year + 1, 0, 1);
+    const from = pkYearStart(input.year);
+    const to = pkYearEnd(input.year);
     const rows = await db.select({
-      month: sql2`EXTRACT(MONTH FROM ${sales.dateTime})::int`,
-      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      month: sql3`EXTRACT(MONTH FROM ${pkLocal(sales.dateTime)})::int`,
+      total: sql3`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(sales).where(
       and(
         gte(sales.dateTime, from),
         lte(sales.dateTime, to)
       )
-    ).groupBy(sql2`EXTRACT(MONTH FROM ${sales.dateTime})`).orderBy(sql2`EXTRACT(MONTH FROM ${sales.dateTime})`);
+    ).groupBy(sql3`EXTRACT(MONTH FROM ${pkLocal(sales.dateTime)})`).orderBy(sql3`EXTRACT(MONTH FROM ${pkLocal(sales.dateTime)})`);
     return rows;
   }),
   yearlyBreakdown: authedQuery.query(async () => {
     const db = getDb();
     const rows = await db.select({
-      year: sql2`EXTRACT(YEAR FROM ${sales.dateTime})::int`,
-      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql2`COUNT(*)::int`
-    }).from(sales).groupBy(sql2`EXTRACT(YEAR FROM ${sales.dateTime})`).orderBy(sql2`EXTRACT(YEAR FROM ${sales.dateTime})`);
+      year: sql3`EXTRACT(YEAR FROM ${pkLocal(sales.dateTime)})::int`,
+      total: sql3`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql3`COUNT(*)::int`
+    }).from(sales).groupBy(sql3`EXTRACT(YEAR FROM ${pkLocal(sales.dateTime)})`).orderBy(sql3`EXTRACT(YEAR FROM ${pkLocal(sales.dateTime)})`);
     return rows;
   }),
   sellingRankings: authedQuery.input(
     z5.object({
       from: z5.string(),
       to: z5.string(),
-      limit: z5.number().default(10)
+      // Omit to get every item (the page shows all of them so the
+      // column adds up to the period's gross sales).
+      limit: z5.number().optional()
     })
   ).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select().from(sales).where(
       and(
-        gte(sales.dateTime, new Date(input.from)),
-        lte(sales.dateTime, new Date(input.to))
+        gte(sales.dateTime, rangeStart(input.from)),
+        lte(sales.dateTime, rangeEnd(input.to))
       )
     );
     const itemMap = /* @__PURE__ */ new Map();
     for (const sale of rows) {
       for (const item of sale.items) {
-        const existing = itemMap.get(item.name);
-        if (existing) {
-          existing.quantity += item.quantity;
-          existing.revenue += item.total;
-        } else {
-          itemMap.set(item.name, {
-            name: item.name,
-            quantity: item.quantity,
-            revenue: item.total
-          });
-        }
+        const display = item.name.trim().replace(/\s+/g, " ");
+        const key = display.toLowerCase();
+        const entry = itemMap.get(key) ?? {
+          name: display,
+          quantity: 0,
+          revenue: 0,
+          spellings: /* @__PURE__ */ new Map()
+        };
+        entry.quantity += Number(item.quantity) || 0;
+        entry.revenue += Number(item.total) || 0;
+        entry.spellings.set(display, (entry.spellings.get(display) ?? 0) + (Number(item.quantity) || 0));
+        itemMap.set(key, entry);
       }
     }
-    return Array.from(itemMap.values()).sort((a, b) => b.revenue - a.revenue).slice(0, input.limit);
+    const ranked = Array.from(itemMap.values()).map(({ spellings, ...rest }) => ({
+      ...rest,
+      name: [...spellings.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? rest.name
+    })).sort((a, b) => b.revenue - a.revenue);
+    return input.limit ? ranked.slice(0, input.limit) : ranked;
+  }),
+  // Gross item sales, discounts, tax and net received for a period, so item
+  // rankings (gross) reconcile with Income (net).
+  salesTotals: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
+    const db = getDb();
+    const rows = await db.select().from(sales).where(
+      and(
+        gte(sales.dateTime, rangeStart(input.from)),
+        lte(sales.dateTime, rangeEnd(input.to))
+      )
+    );
+    let gross = 0;
+    let discounts = 0;
+    let tax = 0;
+    let net = 0;
+    for (const sale of rows) {
+      const saleGross = sale.items.reduce((s, i) => s + (Number(i.total) || 0), 0);
+      const dv = Number(sale.discountValue ?? 0);
+      const discount = sale.discountType === "percentage" ? saleGross * dv / 100 : Math.min(dv, saleGross);
+      gross += saleGross;
+      discounts += discount;
+      tax += (saleGross - discount) * Number(sale.taxPercent ?? 0) / 100;
+      net += Number(sale.totalAmount);
+    }
+    const r = (n) => Math.round(n * 100) / 100;
+    return { gross: r(gross), discounts: r(discounts), tax: r(tax), net: r(net), count: rows.length };
   })
 });
 
 // server/expenses-router.ts
 import { z as z6 } from "zod";
-import { eq as eq4, desc as desc3, gte as gte2, lte as lte2, and as and2, sql as sql3 } from "drizzle-orm";
+import { eq as eq4, desc as desc3, gte as gte2, lte as lte2, and as and2, sql as sql4 } from "drizzle-orm";
 var expensesRouter = createRouter({
   list: authedQuery.query(async () => {
     const db = getDb();
@@ -800,14 +881,14 @@ var expensesRouter = createRouter({
     const db = getDb();
     return db.select().from(expenses).where(
       and2(
-        gte2(expenses.dateTime, new Date(input.from)),
-        lte2(expenses.dateTime, new Date(input.to))
+        gte2(expenses.dateTime, rangeStart(input.from)),
+        lte2(expenses.dateTime, rangeEnd(input.to))
       )
     ).orderBy(desc3(expenses.dateTime));
   }),
   create: authedQuery.input(
     z6.object({
-      name: z6.string().min(1),
+      name: z6.string().trim().min(1),
       amount: z6.number(),
       quantity: z6.number().int().min(0).default(0),
       total: z6.number().default(0),
@@ -849,7 +930,7 @@ var expensesRouter = createRouter({
     z6.object({
       expenses: z6.array(
         z6.object({
-          name: z6.string().min(1),
+          name: z6.string().trim().min(1),
           amount: z6.number(),
           quantity: z6.number().int().min(0).default(0),
           total: z6.number().default(0),
@@ -892,7 +973,7 @@ var expensesRouter = createRouter({
   update: authedQuery.input(
     z6.object({
       id: z6.number(),
-      name: z6.string(),
+      name: z6.string().trim(),
       amount: z6.number(),
       quantity: z6.number().int().min(0).optional(),
       total: z6.number().optional(),
@@ -932,23 +1013,22 @@ var expensesRouter = createRouter({
   }),
   todaySummary: authedQuery.query(async () => {
     const db = getDb();
-    const today = /* @__PURE__ */ new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = pkDayStart();
     const rows = await db.select({
-      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql3`COUNT(*)::int`
+      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql4`COUNT(*)::int`
     }).from(expenses).where(gte2(expenses.dateTime, today));
     return rows[0];
   }),
   summaryByDateRange: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql3`COUNT(*)::int`
+      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql4`COUNT(*)::int`
     }).from(expenses).where(
       and2(
-        gte2(expenses.dateTime, new Date(input.from)),
-        lte2(expenses.dateTime, new Date(input.to))
+        gte2(expenses.dateTime, rangeStart(input.from)),
+        lte2(expenses.dateTime, rangeEnd(input.to))
       )
     );
     return rows[0];
@@ -956,52 +1036,52 @@ var expensesRouter = createRouter({
   dailyBreakdown: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      date: sql3`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`,
-      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql3`COUNT(*)::int`
+      date: sql4`to_char(${pkLocal(expenses.dateTime)}, 'YYYY-MM-DD')`,
+      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql4`COUNT(*)::int`
     }).from(expenses).where(
       and2(
-        gte2(expenses.dateTime, new Date(input.from)),
-        lte2(expenses.dateTime, new Date(input.to))
+        gte2(expenses.dateTime, rangeStart(input.from)),
+        lte2(expenses.dateTime, rangeEnd(input.to))
       )
-    ).groupBy(sql3`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`).orderBy(sql3`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql4`to_char(${pkLocal(expenses.dateTime)}, 'YYYY-MM-DD')`).orderBy(sql4`to_char(${pkLocal(expenses.dateTime)}, 'YYYY-MM-DD')`);
     return rows;
   }),
   monthlyBreakdown: authedQuery.input(z6.object({ year: z6.number() })).query(async ({ input }) => {
     const db = getDb();
-    const from = new Date(input.year, 0, 1);
-    const to = new Date(input.year + 1, 0, 1);
+    const from = pkYearStart(input.year);
+    const to = pkYearEnd(input.year);
     const rows = await db.select({
-      month: sql3`EXTRACT(MONTH FROM ${expenses.dateTime})::int`,
-      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql3`COUNT(*)::int`
+      month: sql4`EXTRACT(MONTH FROM ${pkLocal(expenses.dateTime)})::int`,
+      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql4`COUNT(*)::int`
     }).from(expenses).where(
       and2(
         gte2(expenses.dateTime, from),
         lte2(expenses.dateTime, to)
       )
-    ).groupBy(sql3`EXTRACT(MONTH FROM ${expenses.dateTime})`).orderBy(sql3`EXTRACT(MONTH FROM ${expenses.dateTime})`);
+    ).groupBy(sql4`EXTRACT(MONTH FROM ${pkLocal(expenses.dateTime)})`).orderBy(sql4`EXTRACT(MONTH FROM ${pkLocal(expenses.dateTime)})`);
     return rows;
   }),
   yearlyBreakdown: authedQuery.query(async () => {
     const db = getDb();
     const rows = await db.select({
-      year: sql3`EXTRACT(YEAR FROM ${expenses.dateTime})::int`,
-      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql3`COUNT(*)::int`
-    }).from(expenses).groupBy(sql3`EXTRACT(YEAR FROM ${expenses.dateTime})`).orderBy(sql3`EXTRACT(YEAR FROM ${expenses.dateTime})`);
+      year: sql4`EXTRACT(YEAR FROM ${pkLocal(expenses.dateTime)})::int`,
+      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql4`COUNT(*)::int`
+    }).from(expenses).groupBy(sql4`EXTRACT(YEAR FROM ${pkLocal(expenses.dateTime)})`).orderBy(sql4`EXTRACT(YEAR FROM ${pkLocal(expenses.dateTime)})`);
     return rows;
   }),
   categoryBreakdown: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
       category: expenses.category,
-      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql3`COUNT(*)::int`
+      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql4`COUNT(*)::int`
     }).from(expenses).where(
       and2(
-        gte2(expenses.dateTime, new Date(input.from)),
-        lte2(expenses.dateTime, new Date(input.to))
+        gte2(expenses.dateTime, rangeStart(input.from)),
+        lte2(expenses.dateTime, rangeEnd(input.to))
       )
     ).groupBy(expenses.category);
     return rows;
@@ -1010,7 +1090,7 @@ var expensesRouter = createRouter({
 
 // server/camping-router.ts
 import { z as z7 } from "zod";
-import { eq as eq5, desc as desc4, gte as gte3, lte as lte3, and as and3, sql as sql4 } from "drizzle-orm";
+import { eq as eq5, desc as desc4, gte as gte3, lte as lte3, and as and3, sql as sql5 } from "drizzle-orm";
 var campingRouter = createRouter({
   sales: {
     list: authedQuery.query(async () => {
@@ -1021,8 +1101,8 @@ var campingRouter = createRouter({
       const db = getDb();
       return db.select().from(campingSales).where(
         and3(
-          gte3(campingSales.dateTime, new Date(input.from)),
-          lte3(campingSales.dateTime, new Date(input.to))
+          gte3(campingSales.dateTime, rangeStart(input.from)),
+          lte3(campingSales.dateTime, rangeEnd(input.to))
         )
       ).orderBy(desc4(campingSales.dateTime));
     }),
@@ -1033,7 +1113,7 @@ var campingRouter = createRouter({
         checkOut: z7.string(),
         peopleCount: z7.number(),
         numberOfCamps: z7.number(),
-        services: z7.array(z7.object({ name: z7.string(), price: z7.number() })),
+        services: z7.array(z7.object({ name: z7.string().trim(), price: z7.number() })),
         nights: z7.number(),
         spotTotal: z7.number(),
         servicesTotal: z7.number(),
@@ -1075,23 +1155,22 @@ var campingRouter = createRouter({
     }),
     todaySummary: authedQuery.query(async () => {
       const db = getDb();
-      const today = /* @__PURE__ */ new Date();
-      today.setHours(0, 0, 0, 0);
+      const today = pkDayStart();
       const rows = await db.select({
-        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql4`COUNT(*)::int`
+        total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql5`COUNT(*)::int`
       }).from(campingSales).where(gte3(campingSales.dateTime, today));
       return rows[0];
     }),
     summaryByDateRange: authedQuery.input(z7.object({ from: z7.string(), to: z7.string() })).query(async ({ input }) => {
       const db = getDb();
       const rows = await db.select({
-        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql4`COUNT(*)::int`
+        total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql5`COUNT(*)::int`
       }).from(campingSales).where(
         and3(
-          gte3(campingSales.dateTime, new Date(input.from)),
-          lte3(campingSales.dateTime, new Date(input.to))
+          gte3(campingSales.dateTime, rangeStart(input.from)),
+          lte3(campingSales.dateTime, rangeEnd(input.to))
         )
       );
       return rows[0];
@@ -1099,31 +1178,31 @@ var campingRouter = createRouter({
     dailyBreakdown: authedQuery.input(z7.object({ from: z7.string(), to: z7.string() })).query(async ({ input }) => {
       const db = getDb();
       const rows = await db.select({
-        date: sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`,
-        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql4`COUNT(*)::int`
+        date: sql5`to_char(${pkLocal(campingSales.dateTime)}, 'YYYY-MM-DD')`,
+        total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql5`COUNT(*)::int`
       }).from(campingSales).where(
         and3(
-          gte3(campingSales.dateTime, new Date(input.from)),
-          lte3(campingSales.dateTime, new Date(input.to))
+          gte3(campingSales.dateTime, rangeStart(input.from)),
+          lte3(campingSales.dateTime, rangeEnd(input.to))
         )
-      ).groupBy(sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`);
+      ).groupBy(sql5`to_char(${pkLocal(campingSales.dateTime)}, 'YYYY-MM-DD')`).orderBy(sql5`to_char(${pkLocal(campingSales.dateTime)}, 'YYYY-MM-DD')`);
       return rows;
     }),
     monthlyBreakdown: authedQuery.input(z7.object({ year: z7.number() })).query(async ({ input }) => {
       const db = getDb();
-      const from = new Date(input.year, 0, 1);
-      const to = new Date(input.year + 1, 0, 1);
+      const from = pkYearStart(input.year);
+      const to = pkYearEnd(input.year);
       const rows = await db.select({
-        month: sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})::int`,
-        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql4`COUNT(*)::int`
+        month: sql5`EXTRACT(MONTH FROM ${pkLocal(campingSales.dateTime)})::int`,
+        total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql5`COUNT(*)::int`
       }).from(campingSales).where(
         and3(
           gte3(campingSales.dateTime, from),
           lte3(campingSales.dateTime, to)
         )
-      ).groupBy(sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})`).orderBy(sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})`);
+      ).groupBy(sql5`EXTRACT(MONTH FROM ${pkLocal(campingSales.dateTime)})`).orderBy(sql5`EXTRACT(MONTH FROM ${pkLocal(campingSales.dateTime)})`);
       return rows;
     }),
     update: authedQuery.input(
@@ -1134,7 +1213,7 @@ var campingRouter = createRouter({
         checkOut: z7.string(),
         peopleCount: z7.number(),
         numberOfCamps: z7.number(),
-        services: z7.array(z7.object({ name: z7.string(), price: z7.number() })),
+        services: z7.array(z7.object({ name: z7.string().trim(), price: z7.number() })),
         nights: z7.number(),
         spotTotal: z7.number(),
         servicesTotal: z7.number(),
@@ -1171,10 +1250,10 @@ var campingRouter = createRouter({
     yearlyBreakdown: authedQuery.query(async () => {
       const db = getDb();
       const rows = await db.select({
-        year: sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})::int`,
-        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql4`COUNT(*)::int`
-      }).from(campingSales).groupBy(sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})`).orderBy(sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})`);
+        year: sql5`EXTRACT(YEAR FROM ${pkLocal(campingSales.dateTime)})::int`,
+        total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql5`COUNT(*)::int`
+      }).from(campingSales).groupBy(sql5`EXTRACT(YEAR FROM ${pkLocal(campingSales.dateTime)})`).orderBy(sql5`EXTRACT(YEAR FROM ${pkLocal(campingSales.dateTime)})`);
       return rows;
     })
   }
@@ -1182,15 +1261,15 @@ var campingRouter = createRouter({
 
 // server/reports-router.ts
 import { z as z8 } from "zod";
-import { gte as gte4, lte as lte4, and as and4, desc as desc5, sql as sql5 } from "drizzle-orm";
+import { gte as gte4, lte as lte4, and as and4, desc as desc5, sql as sql6 } from "drizzle-orm";
 var reportsRouter = createRouter({
   profitLoss: authedQuery.input(z8.object({ from: z8.string(), to: z8.string() })).query(async ({ input }) => {
     const db = getDb();
-    const fromDate = new Date(input.from);
-    const toDate = new Date(input.to);
+    const fromDate = rangeStart(input.from);
+    const toDate = rangeEnd(input.to);
     const [salesRows] = await db.select({
-      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql5`COUNT(*)::int`
+      total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql6`COUNT(*)::int`
     }).from(sales).where(
       and4(
         gte4(sales.dateTime, fromDate),
@@ -1198,8 +1277,8 @@ var reportsRouter = createRouter({
       )
     );
     const [expenseRows] = await db.select({
-      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql5`COUNT(*)::int`
+      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql6`COUNT(*)::int`
     }).from(expenses).where(
       and4(
         gte4(expenses.dateTime, fromDate),
@@ -1207,8 +1286,8 @@ var reportsRouter = createRouter({
       )
     );
     const [campingRows] = await db.select({
-      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-      count: sql5`COUNT(*)::int`
+      total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+      count: sql6`COUNT(*)::int`
     }).from(campingSales).where(
       and4(
         gte4(campingSales.dateTime, fromDate),
@@ -1235,35 +1314,35 @@ var reportsRouter = createRouter({
   }),
   dailyProfitLoss: authedQuery.input(z8.object({ from: z8.string(), to: z8.string() })).query(async ({ input }) => {
     const db = getDb();
-    const fromDate = new Date(input.from);
-    const toDate = new Date(input.to);
+    const fromDate = rangeStart(input.from);
+    const toDate = rangeEnd(input.to);
     const salesRows = await db.select({
-      date: sql5`to_char(${sales.dateTime}, 'YYYY-MM-DD')`,
-      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      date: sql6`to_char(${pkLocal(sales.dateTime)}, 'YYYY-MM-DD')`,
+      total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(
       and4(
         gte4(sales.dateTime, fromDate),
         lte4(sales.dateTime, toDate)
       )
-    ).groupBy(sql5`to_char(${sales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql5`to_char(${sales.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql6`to_char(${pkLocal(sales.dateTime)}, 'YYYY-MM-DD')`).orderBy(sql6`to_char(${pkLocal(sales.dateTime)}, 'YYYY-MM-DD')`);
     const expenseRows = await db.select({
-      date: sql5`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`,
-      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
+      date: sql6`to_char(${pkLocal(expenses.dateTime)}, 'YYYY-MM-DD')`,
+      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(
       and4(
         gte4(expenses.dateTime, fromDate),
         lte4(expenses.dateTime, toDate)
       )
-    ).groupBy(sql5`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`).orderBy(sql5`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql6`to_char(${pkLocal(expenses.dateTime)}, 'YYYY-MM-DD')`).orderBy(sql6`to_char(${pkLocal(expenses.dateTime)}, 'YYYY-MM-DD')`);
     const campingRows = await db.select({
-      date: sql5`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`,
-      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      date: sql6`to_char(${pkLocal(campingSales.dateTime)}, 'YYYY-MM-DD')`,
+      total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(
       and4(
         gte4(campingSales.dateTime, fromDate),
         lte4(campingSales.dateTime, toDate)
       )
-    ).groupBy(sql5`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql5`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql6`to_char(${pkLocal(campingSales.dateTime)}, 'YYYY-MM-DD')`).orderBy(sql6`to_char(${pkLocal(campingSales.dateTime)}, 'YYYY-MM-DD')`);
     const dateMap = /* @__PURE__ */ new Map();
     for (const row of salesRows) {
       const d = dateMap.get(row.date) || {
@@ -1307,35 +1386,35 @@ var reportsRouter = createRouter({
   }),
   monthlyProfitLoss: authedQuery.input(z8.object({ year: z8.number() })).query(async ({ input }) => {
     const db = getDb();
-    const fromDate = new Date(input.year, 0, 1);
-    const toDate = new Date(input.year + 1, 0, 1);
+    const fromDate = pkYearStart(input.year);
+    const toDate = pkYearEnd(input.year);
     const salesRows = await db.select({
-      month: sql5`EXTRACT(MONTH FROM ${sales.dateTime})::int`,
-      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      month: sql6`EXTRACT(MONTH FROM ${pkLocal(sales.dateTime)})::int`,
+      total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(
       and4(
         gte4(sales.dateTime, fromDate),
         lte4(sales.dateTime, toDate)
       )
-    ).groupBy(sql5`EXTRACT(MONTH FROM ${sales.dateTime})`).orderBy(sql5`EXTRACT(MONTH FROM ${sales.dateTime})`);
+    ).groupBy(sql6`EXTRACT(MONTH FROM ${pkLocal(sales.dateTime)})`).orderBy(sql6`EXTRACT(MONTH FROM ${pkLocal(sales.dateTime)})`);
     const expenseRows = await db.select({
-      month: sql5`EXTRACT(MONTH FROM ${expenses.dateTime})::int`,
-      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
+      month: sql6`EXTRACT(MONTH FROM ${pkLocal(expenses.dateTime)})::int`,
+      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(
       and4(
         gte4(expenses.dateTime, fromDate),
         lte4(expenses.dateTime, toDate)
       )
-    ).groupBy(sql5`EXTRACT(MONTH FROM ${expenses.dateTime})`).orderBy(sql5`EXTRACT(MONTH FROM ${expenses.dateTime})`);
+    ).groupBy(sql6`EXTRACT(MONTH FROM ${pkLocal(expenses.dateTime)})`).orderBy(sql6`EXTRACT(MONTH FROM ${pkLocal(expenses.dateTime)})`);
     const campingRows = await db.select({
-      month: sql5`EXTRACT(MONTH FROM ${campingSales.dateTime})::int`,
-      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      month: sql6`EXTRACT(MONTH FROM ${pkLocal(campingSales.dateTime)})::int`,
+      total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(
       and4(
         gte4(campingSales.dateTime, fromDate),
         lte4(campingSales.dateTime, toDate)
       )
-    ).groupBy(sql5`EXTRACT(MONTH FROM ${campingSales.dateTime})`).orderBy(sql5`EXTRACT(MONTH FROM ${campingSales.dateTime})`);
+    ).groupBy(sql6`EXTRACT(MONTH FROM ${pkLocal(campingSales.dateTime)})`).orderBy(sql6`EXTRACT(MONTH FROM ${pkLocal(campingSales.dateTime)})`);
     const monthMap = /* @__PURE__ */ new Map();
     for (let i = 1; i <= 12; i++) {
       monthMap.set(i, {
@@ -1366,17 +1445,17 @@ var reportsRouter = createRouter({
   yearlyProfitLoss: authedQuery.query(async () => {
     const db = getDb();
     const salesRows = await db.select({
-      year: sql5`EXTRACT(YEAR FROM ${sales.dateTime})::int`,
-      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
-    }).from(sales).groupBy(sql5`EXTRACT(YEAR FROM ${sales.dateTime})`).orderBy(sql5`EXTRACT(YEAR FROM ${sales.dateTime})`);
+      year: sql6`EXTRACT(YEAR FROM ${pkLocal(sales.dateTime)})::int`,
+      total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+    }).from(sales).groupBy(sql6`EXTRACT(YEAR FROM ${pkLocal(sales.dateTime)})`).orderBy(sql6`EXTRACT(YEAR FROM ${pkLocal(sales.dateTime)})`);
     const expenseRows = await db.select({
-      year: sql5`EXTRACT(YEAR FROM ${expenses.dateTime})::int`,
-      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
-    }).from(expenses).groupBy(sql5`EXTRACT(YEAR FROM ${expenses.dateTime})`).orderBy(sql5`EXTRACT(YEAR FROM ${expenses.dateTime})`);
+      year: sql6`EXTRACT(YEAR FROM ${pkLocal(expenses.dateTime)})::int`,
+      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
+    }).from(expenses).groupBy(sql6`EXTRACT(YEAR FROM ${pkLocal(expenses.dateTime)})`).orderBy(sql6`EXTRACT(YEAR FROM ${pkLocal(expenses.dateTime)})`);
     const campingRows = await db.select({
-      year: sql5`EXTRACT(YEAR FROM ${campingSales.dateTime})::int`,
-      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
-    }).from(campingSales).groupBy(sql5`EXTRACT(YEAR FROM ${campingSales.dateTime})`).orderBy(sql5`EXTRACT(YEAR FROM ${campingSales.dateTime})`);
+      year: sql6`EXTRACT(YEAR FROM ${pkLocal(campingSales.dateTime)})::int`,
+      total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+    }).from(campingSales).groupBy(sql6`EXTRACT(YEAR FROM ${pkLocal(campingSales.dateTime)})`).orderBy(sql6`EXTRACT(YEAR FROM ${pkLocal(campingSales.dateTime)})`);
     const yearMap = /* @__PURE__ */ new Map();
     for (const row of salesRows) {
       const y = yearMap.get(Number(row.year)) || {
@@ -1419,10 +1498,10 @@ var reportsRouter = createRouter({
   yearByYearComparison: authedQuery.input(z8.object({ year1: z8.number(), year2: z8.number() })).query(async ({ input }) => {
     const db = getDb();
     const getYearData = async (year) => {
-      const fromDate = new Date(year, 0, 1);
-      const toDate = new Date(year + 1, 0, 1);
+      const fromDate = pkYearStart(year);
+      const toDate = pkYearEnd(year);
       const [salesResult] = await db.select({
-        total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+        total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`
       }).from(sales).where(
         and4(
           gte4(sales.dateTime, fromDate),
@@ -1430,7 +1509,7 @@ var reportsRouter = createRouter({
         )
       );
       const [expenseResult] = await db.select({
-        total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
+        total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
       }).from(expenses).where(
         and4(
           gte4(expenses.dateTime, fromDate),
@@ -1438,7 +1517,7 @@ var reportsRouter = createRouter({
         )
       );
       const [campingResult] = await db.select({
-        total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+        total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
       }).from(campingSales).where(
         and4(
           gte4(campingSales.dateTime, fromDate),
@@ -1468,37 +1547,35 @@ var reportsRouter = createRouter({
   }),
   dashboardSummary: authedQuery.query(async () => {
     const db = getDb();
-    const today = /* @__PURE__ */ new Date();
-    today.setHours(0, 0, 0, 0);
-    const startOfWeek = new Date(today);
-    startOfWeek.setDate(today.getDate() - today.getDay());
-    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    const today = pkDayStart();
+    const startOfWeek = pkWeekStart();
+    const startOfMonth = pkMonthStart();
     const [todaySales] = await db.select({
-      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(gte4(sales.dateTime, today));
     const [weekSales] = await db.select({
-      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(gte4(sales.dateTime, startOfWeek));
     const [monthSales] = await db.select({
-      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      total: sql6`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(gte4(sales.dateTime, startOfMonth));
     const [todayExpenses] = await db.select({
-      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(gte4(expenses.dateTime, today));
     const [weekExpenses] = await db.select({
-      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(gte4(expenses.dateTime, startOfWeek));
     const [monthExpenses] = await db.select({
-      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(gte4(expenses.dateTime, startOfMonth));
     const [todayCamping] = await db.select({
-      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(gte4(campingSales.dateTime, today));
     const [weekCamping] = await db.select({
-      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(gte4(campingSales.dateTime, startOfWeek));
     const [monthCamping] = await db.select({
-      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      total: sql6`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(gte4(campingSales.dateTime, startOfMonth));
     return {
       today: {
@@ -1535,7 +1612,7 @@ var reportsRouter = createRouter({
 });
 
 // server/data-router.ts
-import { sql as sql6 } from "drizzle-orm";
+import { sql as sql7 } from "drizzle-orm";
 var TABLES = [
   { name: "users", table: users, dateFields: ["createdAt", "updatedAt", "lastSignInAt"] },
   { name: "menu_items", table: menuItems, dateFields: ["createdAt", "updatedAt"] },
@@ -1624,9 +1701,9 @@ var dataRouter = createRouter({
       }
       for (const { name } of TABLES) {
         await db.execute(
-          sql6`SELECT setval(
+          sql7`SELECT setval(
                   pg_get_serial_sequence(${name}, 'id'),
-                  GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${sql6.identifier(name)}), 1)
+                  GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${sql7.identifier(name)}), 1)
                 )`
         );
       }
@@ -1647,11 +1724,11 @@ var dataRouter = createRouter({
       const db = getDb();
       let totalRows = 0;
       for (const { table } of TABLES) {
-        const [row] = await db.select({ count: sql6`COUNT(*)::int` }).from(table);
+        const [row] = await db.select({ count: sql7`COUNT(*)::int` }).from(table);
         totalRows += Number(row?.count ?? 0);
       }
       const sizeResult = await db.execute(
-        sql6`SELECT pg_size_pretty(pg_database_size(current_database())) AS size`
+        sql7`SELECT pg_size_pretty(pg_database_size(current_database())) AS size`
       );
       const sizeRows = Array.isArray(sizeResult) ? sizeResult : sizeResult.rows;
       const totalSize = sizeRows?.[0]?.size ?? "Unknown";
@@ -1732,13 +1809,13 @@ var vendorsRouter = createRouter({
 // server/vendor-payments-router.ts
 import { z as z11 } from "zod";
 import { TRPCError as TRPCError4 } from "@trpc/server";
-import { sql as sql7, eq as eq7, desc as desc6, isNotNull, and as and5, gte as gte5, lt } from "drizzle-orm";
+import { sql as sql8, eq as eq7, desc as desc6, isNotNull, and as and5, gte as gte5, lt } from "drizzle-orm";
 async function buildPayableList(db, vendorNames, start, end) {
   const [monthExpenseRows, monthPaymentRows, lifetimeExpenseRows, lifetimePaymentRows] = await Promise.all([
     db.select({
       vendor: expenses.paidTo,
-      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql7`COUNT(*)::int`
+      total: sql8`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql8`COUNT(*)::int`
     }).from(expenses).where(
       and5(
         isNotNull(expenses.paidTo),
@@ -1748,8 +1825,8 @@ async function buildPayableList(db, vendorNames, start, end) {
     ).groupBy(expenses.paidTo),
     db.select({
       vendor: vendorPayments.vendorName,
-      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
-      count: sql7`COUNT(*)::int`
+      total: sql8`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
+      count: sql8`COUNT(*)::int`
     }).from(vendorPayments).where(
       and5(
         gte5(vendorPayments.dateTime, start),
@@ -1758,11 +1835,11 @@ async function buildPayableList(db, vendorNames, start, end) {
     ).groupBy(vendorPayments.vendorName),
     db.select({
       vendor: expenses.paidTo,
-      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql8`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(isNotNull(expenses.paidTo)).groupBy(expenses.paidTo),
     db.select({
       vendor: vendorPayments.vendorName,
-      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
+      total: sql8`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
     }).from(vendorPayments).groupBy(vendorPayments.vendorName)
   ]);
   const lifetimeExpense = /* @__PURE__ */ new Map();
@@ -1822,13 +1899,13 @@ var vendorPaymentsRouter = createRouter({
     const vendorNames = new Set(vendorRows.map((v) => v.name));
     const expenseRows = await db.select({
       vendor: expenses.paidTo,
-      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql7`COUNT(*)::int`
+      total: sql8`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql8`COUNT(*)::int`
     }).from(expenses).where(isNotNull(expenses.paidTo)).groupBy(expenses.paidTo);
     const paymentRows = await db.select({
       vendor: vendorPayments.vendorName,
-      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
-      count: sql7`COUNT(*)::int`
+      total: sql8`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
+      count: sql8`COUNT(*)::int`
     }).from(vendorPayments).groupBy(vendorPayments.vendorName);
     const byVendor = /* @__PURE__ */ new Map();
     for (const row of expenseRows) {
@@ -1865,9 +1942,7 @@ var vendorPaymentsRouter = createRouter({
   // Per-vendor balances scoped to one calendar month (YYYY-MM).
   monthlySummary: authedQuery.input(z11.object({ month: z11.string().regex(/^\d{4}-\d{2}$/, "Month must be YYYY-MM") })).query(async ({ input }) => {
     const db = getDb();
-    const monthStart = /* @__PURE__ */ new Date(`${input.month}-01T00:00:00.000Z`);
-    const monthEnd = new Date(monthStart);
-    monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1);
+    const { start: monthStart, end: monthEnd } = pkMonthBounds(input.month);
     const vendorNames = await registeredVendorNames(db);
     return buildPayableList(db, vendorNames, monthStart, monthEnd);
   }),
@@ -1879,8 +1954,8 @@ var vendorPaymentsRouter = createRouter({
     }).refine((v) => v.from <= v.to, { message: "From date must be on or before To date" })
   ).query(async ({ input }) => {
     const db = getDb();
-    const start = /* @__PURE__ */ new Date(`${input.from}T00:00:00.000Z`);
-    const end = /* @__PURE__ */ new Date(`${input.to}T23:59:59.999Z`);
+    const start = pkDayStartOf(input.from);
+    const end = new Date(pkDayEndOf(input.to).getTime() + 1);
     const vendorNames = await registeredVendorNames(db);
     return buildPayableList(db, vendorNames, start, end);
   }),
@@ -1895,10 +1970,10 @@ var vendorPaymentsRouter = createRouter({
   ).mutation(async ({ input, ctx }) => {
     const db = getDb();
     const [expenseAgg] = await db.select({
-      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql8`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(eq7(expenses.paidTo, input.vendorName));
     const [paidAgg] = await db.select({
-      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
+      total: sql8`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
     }).from(vendorPayments).where(eq7(vendorPayments.vendorName, input.vendorName));
     const remaining = Math.round((Number(expenseAgg?.total ?? 0) - Number(paidAgg?.total ?? 0)) * 100) / 100;
     if (input.amount > remaining + 0.01) {
@@ -1969,7 +2044,7 @@ var quickPicksRouter = createRouter({
 // server/account-router.ts
 import { TRPCError as TRPCError5 } from "@trpc/server";
 import { z as z13 } from "zod";
-import { and as and6, asc as asc3, eq as eq9, ne, sql as sql8 } from "drizzle-orm";
+import { and as and6, asc as asc3, eq as eq9, ne, sql as sql9 } from "drizzle-orm";
 async function requireCurrentPassword(userId, password) {
   const user = await findUserById(userId);
   if (!user || !await verifyPassword(password, user.passwordHash)) {
@@ -1995,7 +2070,7 @@ var accountRouter = createRouter({
     const user = await requireCurrentPassword(ctx.user.id, input.currentPassword);
     const [updated] = await getDb().update(users).set({
       passwordHash: await hashPassword(input.newPassword),
-      tokenVersion: sql8`${users.tokenVersion} + 1`
+      tokenVersion: sql9`${users.tokenVersion} + 1`
     }).where(eq9(users.id, user.id)).returning({
       id: users.id,
       role: users.role,
@@ -2025,7 +2100,7 @@ var accountRouter = createRouter({
     if (!target) throw new TRPCError5({ code: "NOT_FOUND", message: "User not found" });
     await getDb().update(users).set({
       passwordHash: await hashPassword(input.newPassword),
-      tokenVersion: sql8`${users.tokenVersion} + 1`
+      tokenVersion: sql9`${users.tokenVersion} + 1`
     }).where(eq9(users.id, target.id));
     return { username: target.username };
   })

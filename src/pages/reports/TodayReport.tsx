@@ -1,9 +1,10 @@
 import { trpc } from "@/providers/trpc";
+import { pkToday } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, CalendarDays } from "lucide-react";
-import { format, startOfDay, endOfDay } from "date-fns";
+import { format } from "date-fns";
 import {
   Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend,
 } from "recharts";
@@ -19,9 +20,10 @@ function exportToExcel(data: unknown[], filename: string) {
 }
 
 export default function TodayReport() {
+  // Today in Pakistan (00:00 to 23:59 PKT).
   const today = new Date();
-  const from = startOfDay(today).toISOString();
-  const to = endOfDay(today).toISOString();
+  const from = pkToday();
+  const to = from;
 
   const { data: sales } = trpc.sales.listByDateRange.useQuery({ from, to });
   const { data: expenses } = trpc.expenses.listByDateRange.useQuery({ from, to });

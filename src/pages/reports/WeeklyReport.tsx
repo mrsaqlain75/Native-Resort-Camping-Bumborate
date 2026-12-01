@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { trpc } from "@/providers/trpc";
+import { pkToday, addDaysYmd, weekStartYmd, ymdToDate } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, CalendarRange } from "lucide-react";
-import { format, startOfWeek, endOfWeek, subWeeks } from "date-fns";
+import { format } from "date-fns";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line } from "recharts";
 import * as XLSX from "xlsx";
 
@@ -17,22 +18,16 @@ function exportToExcel(data: unknown[], filename: string) {
 
 export default function WeeklyReport() {
   const [weekOffset, setWeekOffset] = useState(0);
-  const today = new Date();
-  const weekStart = startOfWeek(subWeeks(today, weekOffset), { weekStartsOn: 0 });
-  const weekEnd = endOfWeek(subWeeks(today, weekOffset), { weekStartsOn: 0 });
+  // Sunday..Saturday of the selected week, as Pakistan dates.
+  const weekStartStr = weekStartYmd(addDaysYmd(pkToday(), -7 * weekOffset));
+  const weekEndStr = addDaysYmd(weekStartStr, 6);
+  const weekStart = ymdToDate(weekStartStr);
+  const weekEnd = ymdToDate(weekEndStr);
+  const range = { from: weekStartStr, to: weekEndStr };
 
-  const { data: dailySales } = trpc.sales.dailyBreakdown.useQuery({
-    from: weekStart.toISOString().split("T")[0],
-    to: weekEnd.toISOString().split("T")[0],
-  });
-  const { data: dailyExpenses } = trpc.expenses.dailyBreakdown.useQuery({
-    from: weekStart.toISOString().split("T")[0],
-    to: weekEnd.toISOString().split("T")[0],
-  });
-  const { data: dailyCamping } = trpc.camping.sales.dailyBreakdown.useQuery({
-    from: weekStart.toISOString().split("T")[0],
-    to: weekEnd.toISOString().split("T")[0],
-  });
+  const { data: dailySales } = trpc.sales.dailyBreakdown.useQuery(range);
+  const { data: dailyExpenses } = trpc.expenses.dailyBreakdown.useQuery(range);
+  const { data: dailyCamping } = trpc.camping.sales.dailyBreakdown.useQuery(range);
 
   const dateMap = new Map<string, { day: string; sales: number; expenses: number; camping: number; profit: number }>();
   for (let i = 0; i < 7; i++) {

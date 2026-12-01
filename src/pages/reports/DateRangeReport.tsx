@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { trpc } from "@/providers/trpc";
+import { pkToday, addDaysYmd } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,12 +19,9 @@ function exportToExcel(data: unknown[], filename: string) {
 }
 
 export default function DateRangeReport() {
-  const [from, setFrom] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 7);
-    return d.toISOString().split("T")[0];
-  });
-  const [to, setTo] = useState(() => new Date().toISOString().split("T")[0]);
+  // Pakistan dates; the server treats each as a whole Pakistan day.
+  const [from, setFrom] = useState(() => addDaysYmd(pkToday(), -7));
+  const [to, setTo] = useState(() => pkToday());
   const [submitted, setSubmitted] = useState(false);
 
   const { data: dailyData } = trpc.reports.dailyProfitLoss.useQuery(
@@ -31,7 +29,7 @@ export default function DateRangeReport() {
     { enabled: submitted }
   );
   const { data: summary } = trpc.reports.profitLoss.useQuery(
-    { from: new Date(from).toISOString(), to: new Date(to).toISOString() },
+    { from, to },
     { enabled: submitted }
   );
 

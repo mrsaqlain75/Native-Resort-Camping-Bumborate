@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createRouter, authedQuery } from "./middleware";
 import { getDb } from "./queries/connection";
+import { rangeStart, rangeEnd, pkLocal, pkYearStart, pkYearEnd, pkDayStart, pkWeekStart, pkMonthStart } from "./lib/business-time";
 import * as schema from "../db/schema";
 import { gte, lte, and, desc, sql } from "drizzle-orm";
 
@@ -9,8 +10,8 @@ export const reportsRouter = createRouter({
     .input(z.object({ from: z.string(), to: z.string() }))
     .query(async ({ input }) => {
       const db = getDb();
-      const fromDate = new Date(input.from);
-      const toDate = new Date(input.to);
+      const fromDate = rangeStart(input.from);
+      const toDate = rangeEnd(input.to);
 
       const [salesRows] = await db
         .select({
@@ -75,12 +76,12 @@ export const reportsRouter = createRouter({
     .input(z.object({ from: z.string(), to: z.string() }))
     .query(async ({ input }) => {
       const db = getDb();
-      const fromDate = new Date(input.from);
-      const toDate = new Date(input.to);
+      const fromDate = rangeStart(input.from);
+      const toDate = rangeEnd(input.to);
 
       const salesRows = await db
         .select({
-          date: sql<string>`to_char(${schema.sales.dateTime}, 'YYYY-MM-DD')`,
+          date: sql<string>`to_char(${pkLocal(schema.sales.dateTime)}, 'YYYY-MM-DD')`,
           total: sql<number>`COALESCE(SUM(${schema.sales.totalAmount}), 0)::float`,
         })
         .from(schema.sales)
@@ -90,12 +91,12 @@ export const reportsRouter = createRouter({
             lte(schema.sales.dateTime, toDate)
           )
         )
-        .groupBy(sql`to_char(${schema.sales.dateTime}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${schema.sales.dateTime}, 'YYYY-MM-DD')`);
+        .groupBy(sql`to_char(${pkLocal(schema.sales.dateTime)}, 'YYYY-MM-DD')`)
+        .orderBy(sql`to_char(${pkLocal(schema.sales.dateTime)}, 'YYYY-MM-DD')`);
 
       const expenseRows = await db
         .select({
-          date: sql<string>`to_char(${schema.expenses.dateTime}, 'YYYY-MM-DD')`,
+          date: sql<string>`to_char(${pkLocal(schema.expenses.dateTime)}, 'YYYY-MM-DD')`,
           total: sql<number>`COALESCE(SUM(${schema.expenses.total}), 0)::float`,
         })
         .from(schema.expenses)
@@ -105,12 +106,12 @@ export const reportsRouter = createRouter({
             lte(schema.expenses.dateTime, toDate)
           )
         )
-        .groupBy(sql`to_char(${schema.expenses.dateTime}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${schema.expenses.dateTime}, 'YYYY-MM-DD')`);
+        .groupBy(sql`to_char(${pkLocal(schema.expenses.dateTime)}, 'YYYY-MM-DD')`)
+        .orderBy(sql`to_char(${pkLocal(schema.expenses.dateTime)}, 'YYYY-MM-DD')`);
 
       const campingRows = await db
         .select({
-          date: sql<string>`to_char(${schema.campingSales.dateTime}, 'YYYY-MM-DD')`,
+          date: sql<string>`to_char(${pkLocal(schema.campingSales.dateTime)}, 'YYYY-MM-DD')`,
           total: sql<number>`COALESCE(SUM(${schema.campingSales.totalAmount}), 0)::float`,
         })
         .from(schema.campingSales)
@@ -120,8 +121,8 @@ export const reportsRouter = createRouter({
             lte(schema.campingSales.dateTime, toDate)
           )
         )
-        .groupBy(sql`to_char(${schema.campingSales.dateTime}, 'YYYY-MM-DD')`)
-        .orderBy(sql`to_char(${schema.campingSales.dateTime}, 'YYYY-MM-DD')`);
+        .groupBy(sql`to_char(${pkLocal(schema.campingSales.dateTime)}, 'YYYY-MM-DD')`)
+        .orderBy(sql`to_char(${pkLocal(schema.campingSales.dateTime)}, 'YYYY-MM-DD')`);
 
       const dateMap = new Map<
         string,
@@ -183,12 +184,12 @@ export const reportsRouter = createRouter({
     .input(z.object({ year: z.number() }))
     .query(async ({ input }) => {
       const db = getDb();
-      const fromDate = new Date(input.year, 0, 1);
-      const toDate = new Date(input.year + 1, 0, 1);
+      const fromDate = pkYearStart(input.year);
+      const toDate = pkYearEnd(input.year);
 
       const salesRows = await db
         .select({
-          month: sql<number>`EXTRACT(MONTH FROM ${schema.sales.dateTime})::int`,
+          month: sql<number>`EXTRACT(MONTH FROM ${pkLocal(schema.sales.dateTime)})::int`,
           total: sql<number>`COALESCE(SUM(${schema.sales.totalAmount}), 0)::float`,
         })
         .from(schema.sales)
@@ -198,12 +199,12 @@ export const reportsRouter = createRouter({
             lte(schema.sales.dateTime, toDate)
           )
         )
-        .groupBy(sql`EXTRACT(MONTH FROM ${schema.sales.dateTime})`)
-        .orderBy(sql`EXTRACT(MONTH FROM ${schema.sales.dateTime})`);
+        .groupBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.sales.dateTime)})`)
+        .orderBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.sales.dateTime)})`);
 
       const expenseRows = await db
         .select({
-          month: sql<number>`EXTRACT(MONTH FROM ${schema.expenses.dateTime})::int`,
+          month: sql<number>`EXTRACT(MONTH FROM ${pkLocal(schema.expenses.dateTime)})::int`,
           total: sql<number>`COALESCE(SUM(${schema.expenses.total}), 0)::float`,
         })
         .from(schema.expenses)
@@ -213,12 +214,12 @@ export const reportsRouter = createRouter({
             lte(schema.expenses.dateTime, toDate)
           )
         )
-        .groupBy(sql`EXTRACT(MONTH FROM ${schema.expenses.dateTime})`)
-        .orderBy(sql`EXTRACT(MONTH FROM ${schema.expenses.dateTime})`);
+        .groupBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.expenses.dateTime)})`)
+        .orderBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.expenses.dateTime)})`);
 
       const campingRows = await db
         .select({
-          month: sql<number>`EXTRACT(MONTH FROM ${schema.campingSales.dateTime})::int`,
+          month: sql<number>`EXTRACT(MONTH FROM ${pkLocal(schema.campingSales.dateTime)})::int`,
           total: sql<number>`COALESCE(SUM(${schema.campingSales.totalAmount}), 0)::float`,
         })
         .from(schema.campingSales)
@@ -228,8 +229,8 @@ export const reportsRouter = createRouter({
             lte(schema.campingSales.dateTime, toDate)
           )
         )
-        .groupBy(sql`EXTRACT(MONTH FROM ${schema.campingSales.dateTime})`)
-        .orderBy(sql`EXTRACT(MONTH FROM ${schema.campingSales.dateTime})`);
+        .groupBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.campingSales.dateTime)})`)
+        .orderBy(sql`EXTRACT(MONTH FROM ${pkLocal(schema.campingSales.dateTime)})`);
 
       const monthMap = new Map<
         number,
@@ -279,30 +280,30 @@ export const reportsRouter = createRouter({
 
     const salesRows = await db
       .select({
-        year: sql<number>`EXTRACT(YEAR FROM ${schema.sales.dateTime})::int`,
+        year: sql<number>`EXTRACT(YEAR FROM ${pkLocal(schema.sales.dateTime)})::int`,
         total: sql<number>`COALESCE(SUM(${schema.sales.totalAmount}), 0)::float`,
       })
       .from(schema.sales)
-      .groupBy(sql`EXTRACT(YEAR FROM ${schema.sales.dateTime})`)
-      .orderBy(sql`EXTRACT(YEAR FROM ${schema.sales.dateTime})`);
+      .groupBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.sales.dateTime)})`)
+      .orderBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.sales.dateTime)})`);
 
     const expenseRows = await db
       .select({
-        year: sql<number>`EXTRACT(YEAR FROM ${schema.expenses.dateTime})::int`,
+        year: sql<number>`EXTRACT(YEAR FROM ${pkLocal(schema.expenses.dateTime)})::int`,
         total: sql<number>`COALESCE(SUM(${schema.expenses.total}), 0)::float`,
       })
       .from(schema.expenses)
-      .groupBy(sql`EXTRACT(YEAR FROM ${schema.expenses.dateTime})`)
-      .orderBy(sql`EXTRACT(YEAR FROM ${schema.expenses.dateTime})`);
+      .groupBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.expenses.dateTime)})`)
+      .orderBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.expenses.dateTime)})`);
 
     const campingRows = await db
       .select({
-        year: sql<number>`EXTRACT(YEAR FROM ${schema.campingSales.dateTime})::int`,
+        year: sql<number>`EXTRACT(YEAR FROM ${pkLocal(schema.campingSales.dateTime)})::int`,
         total: sql<number>`COALESCE(SUM(${schema.campingSales.totalAmount}), 0)::float`,
       })
       .from(schema.campingSales)
-      .groupBy(sql`EXTRACT(YEAR FROM ${schema.campingSales.dateTime})`)
-      .orderBy(sql`EXTRACT(YEAR FROM ${schema.campingSales.dateTime})`);
+      .groupBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.campingSales.dateTime)})`)
+      .orderBy(sql`EXTRACT(YEAR FROM ${pkLocal(schema.campingSales.dateTime)})`);
 
     const yearMap = new Map<
       number,
@@ -364,8 +365,8 @@ export const reportsRouter = createRouter({
       const db = getDb();
 
       const getYearData = async (year: number) => {
-        const fromDate = new Date(year, 0, 1);
-        const toDate = new Date(year + 1, 0, 1);
+        const fromDate = pkYearStart(year);
+        const toDate = pkYearEnd(year);
 
         const [salesResult] = await db
           .select({
@@ -446,13 +447,11 @@ export const reportsRouter = createRouter({
 
   dashboardSummary: authedQuery.query(async () => {
     const db = getDb();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = pkDayStart();
 
-    const startOfWeek = new Date(today);
-    startOfWeek.setDate(today.getDate() - today.getDay());
+    const startOfWeek = pkWeekStart();
 
-    const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    const startOfMonth = pkMonthStart();
 
     const [todaySales] = await db
       .select({

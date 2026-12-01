@@ -3,6 +3,7 @@ import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { trpc } from "@/providers/trpc";
+import { toPkInput, pkInputToIso } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -85,7 +86,7 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
       vendorName: "",
       category: "other",
       items: [{ name: "", unitPrice: 0, quantity: 0, total: 0 }],
-      dateTime: new Date().toISOString().slice(0, 16),
+      dateTime: toPkInput(),
       note: "",
     },
   });
@@ -139,9 +140,7 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
       // paymentMethod is intentionally not set on the form: editing preserves
       // the expense's existing payment method on the server.
       setValue("dateTime", expenseToEdit.dateTime
-        ? typeof expenseToEdit.dateTime === "string"
-          ? expenseToEdit.dateTime.slice(0, 16)
-          : new Date(expenseToEdit.dateTime).toISOString().slice(0, 16)
+        ? toPkInput(expenseToEdit.dateTime)
         : new Date().toISOString().slice(0, 16));
       setValue("note", expenseToEdit.note || "");
     }
@@ -245,7 +244,8 @@ export default function AddExpense({ expenseToEdit, onClose }: AddExpenseProps) 
       isEditMode && expenseToEdit
         ? expenseToEdit.receiptUrl || undefined
         : undefined;
-    const dateTimeValue = new Date(data.dateTime).toISOString();
+    // The form shows Pakistan time; send the exact instant.
+    const dateTimeValue = pkInputToIso(data.dateTime);
 
     // Record & Pay (add mode only): the pay modal is scoped to the total of
     // the expenses being recorded right now, not the vendor's older dues.

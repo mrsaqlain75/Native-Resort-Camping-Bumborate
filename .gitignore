@@ -47,3 +47,6 @@ node_modules/
 .wrangler-home/
 .wrangler/
 .dev.vars*
+
+# Local database backups (contain business data)
+backups/

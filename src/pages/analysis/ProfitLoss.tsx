@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { trpc } from "@/providers/trpc";
+import { pkToday, monthStartYmd } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,21 +10,17 @@ import { BarChart3, TrendingUp, TrendingDown, DollarSign } from "lucide-react";
 
 const COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-4)", "var(--chart-5)", "var(--chart-4)", "var(--chart-5)"];
 
-const localDate = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const startOfCurrentMonth = () => {
-  const n = new Date();
-  return localDate(new Date(n.getFullYear(), n.getMonth(), 1));
-};
-const todayStr = () => localDate(new Date());
+// Pakistan dates; the server treats each as a whole Pakistan day.
+const startOfCurrentMonth = () => monthStartYmd(pkToday());
+const todayStr = () => pkToday();
 
 export default function ProfitLoss() {
   const [from, setFrom] = useState(startOfCurrentMonth);
   const [to, setTo] = useState(todayStr);
   const [submitted, setSubmitted] = useState(true);
 
-  const fromParam = `${from}T00:00:00.000Z`;
-  const toParam = `${to}T23:59:59.999Z`;
+  const fromParam = from;
+  const toParam = to;
 
   const { data: summary } = trpc.reports.profitLoss.useQuery(
     { from: fromParam, to: toParam },

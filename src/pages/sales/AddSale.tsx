@@ -3,6 +3,7 @@ import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { trpc } from "@/providers/trpc";
+import { toPkInput, pkInputToIso } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -84,7 +85,7 @@ export default function AddSale({ saleToEdit, onClose }: AddSaleProps) {
       taxPercent: 0,
       paymentMethod: "cash",
       source: "dine_in",
-      dateTime: new Date().toISOString().slice(0, 16),
+      dateTime: toPkInput(),
       note: "",
     },
   });
@@ -98,11 +99,10 @@ export default function AddSale({ saleToEdit, onClose }: AddSaleProps) {
       setValue("taxPercent", saleToEdit.taxPercent ? Number(saleToEdit.taxPercent) : 0);
       setValue("paymentMethod", saleToEdit.paymentMethod as "cash" | "e_transaction");
       setValue("source", saleToEdit.source as "dine_in" | "online_order" | "other");
-      const dateTimeValue = saleToEdit.dateTime 
-        ? typeof saleToEdit.dateTime === "string" 
-          ? saleToEdit.dateTime.slice(0, 16) 
-          : new Date(saleToEdit.dateTime).toISOString().slice(0, 16)
-        : new Date().toISOString().slice(0, 16);
+      // Show the saved instant in Pakistan time.
+      const dateTimeValue = saleToEdit.dateTime
+        ? toPkInput(saleToEdit.dateTime)
+        : toPkInput();
       setValue("dateTime", dateTimeValue);
       setValue("note", saleToEdit.note || "");
       trigger();
@@ -147,7 +147,7 @@ export default function AddSale({ saleToEdit, onClose }: AddSaleProps) {
         receiptNumber: String(data.id).padStart(6, "0"),
         customerName,
         meta: [
-          { label: "Date", value: format(new Date(currentDateTime), "MMM dd, yyyy hh:mm a") },
+          { label: "Date", value: format(new Date(pkInputToIso(currentDateTime)), "MMM dd, yyyy hh:mm a") },
           { label: "Payment", value: currentPaymentMethod === "cash" ? "Cash" : "E-Transaction" },
           { label: "Source", value: currentSource.replace("_", " ").replace(/\b\w/g, (l: string) => l.toUpperCase()) },
         ],
@@ -211,6 +211,8 @@ export default function AddSale({ saleToEdit, onClose }: AddSaleProps) {
       ...data,
       customerName: data.customerName || "Walk-in Customer",
       totalAmount: grandTotal,
+      // The form shows Pakistan time; send the exact instant.
+      dateTime: pkInputToIso(data.dateTime),
     };
 
     if (isEditMode && saleToEdit) {
@@ -546,7 +548,7 @@ export default function AddSale({ saleToEdit, onClose }: AddSaleProps) {
                 <div className="text-xs space-y-1">
                   <p>Receipt #: {String(receiptSale.id).padStart(6, "0")}</p>
                   <p>Customer: {receiptSale.customerName}</p>
-                  <p>Date: {format(new Date(receiptSale.dateTime), "MMM dd, yyyy hh:mm a")}</p>
+                  <p>Date: {format(new Date(pkInputToIso(receiptSale.dateTime)), "MMM dd, yyyy hh:mm a")}</p>
                   <p>Payment: {receiptSale.paymentMethod === "cash" ? "Cash" : "E-Transaction"}</p>
                   <p>Source: {receiptSale.source.replace("_", " ").replace(/\b\w/g, (l: string) => l.toUpperCase())}</p>
                 </div>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { trpc } from "@/providers/trpc";
+import { pkToday, monthStartYmd } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,13 +18,9 @@ function exportToExcel(data: unknown[], filename: string) {
   XLSX.writeFile(wb, filename);
 }
 
-const localDate = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const startOfCurrentMonth = () => {
-  const n = new Date();
-  return localDate(new Date(n.getFullYear(), n.getMonth(), 1));
-};
-const todayStr = () => localDate(new Date());
+// Pakistan dates; the server treats each as a whole Pakistan day.
+const startOfCurrentMonth = () => monthStartYmd(pkToday());
+const todayStr = () => pkToday();
 
 export default function ExpensesPage() {
   const [from, setFrom] = useState(startOfCurrentMonth);
@@ -32,8 +29,8 @@ export default function ExpensesPage() {
   const [paymentFilter, setPaymentFilter] = useState<string>("all");
   const [submitted, setSubmitted] = useState(true);
 
-  const fromParam = `${from}T00:00:00.000Z`;
-  const toParam = `${to}T23:59:59.999Z`;
+  const fromParam = from;
+  const toParam = to;
 
   const { data: expenses } = trpc.expenses.listByDateRange.useQuery(
     { from: fromParam, to: toParam },

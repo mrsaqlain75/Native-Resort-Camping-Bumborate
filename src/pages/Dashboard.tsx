@@ -1,5 +1,6 @@
 import { useAuth } from "@/hooks/useAuth";
 import { trpc } from "@/providers/trpc";
+import { pkToday, weekStartYmd } from "@/lib/pk-time";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   TrendingUp,
@@ -80,12 +81,11 @@ export default function Dashboard() {
   const outstandingPayables = (payables || []).filter((p) => p.remaining > 0.005);
   const totalOutstanding = outstandingPayables.reduce((sum, p) => sum + p.remaining, 0);
 
-  const today = new Date();
-  const startOfWeek = new Date(today);
-  startOfWeek.setDate(today.getDate() - today.getDay());
+  // This week (Sunday to today), as Pakistan dates.
+  const todayPk = pkToday();
   const { data: weeklyBreakdown } = trpc.reports.dailyProfitLoss.useQuery({
-    from: startOfWeek.toISOString().split("T")[0],
-    to: today.toISOString().split("T")[0],
+    from: weekStartYmd(todayPk),
+    to: todayPk,
   });
 
   const formatPKR = (val: number) =>
