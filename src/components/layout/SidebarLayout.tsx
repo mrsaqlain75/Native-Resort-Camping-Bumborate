@@ -27,7 +27,8 @@ import {
   Download,
   Database,
   Truck,
-  Banknote
+  Banknote,
+  UserCog
 } from "lucide-react";
 
 interface SidebarLayoutProps {
@@ -226,6 +227,8 @@ export function SidebarLayout({ children, isOwner }: SidebarLayoutProps) {
               {isOwner ? "Owner" : "Manager"}
             </span>
           </div>
+
+          <NavItem path="/account" label="Account" icon={UserCog} />
 
           <button
             onClick={handleLogout}

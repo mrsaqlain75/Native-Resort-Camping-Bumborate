@@ -1,15 +1,15 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import * as schema from "../../db/schema";
 import type { InsertUser, User } from "../../db/schema";
 import { getDb } from "./connection";
 import { env } from "../lib/env";
 import { hashPassword } from "../lib/auth";
 
-export async function findUserByEmail(email: string): Promise<User | undefined> {
+export async function findUserByUsername(username: string): Promise<User | undefined> {
   const rows = await getDb()
     .select()
     .from(schema.users)
-    .where(eq(schema.users.email, email))
+    .where(eq(schema.users.username, username.trim().toLowerCase()))
     .limit(1);
   return rows.at(0);
 }
@@ -23,40 +23,35 @@ export async function findUserById(id: number): Promise<User | undefined> {
   return rows.at(0);
 }
 
-export async function createUser(data: InsertUser): Promise<User> {
+async function countUsers(): Promise<number> {
   const [row] = await getDb()
-    .insert(schema.users)
-    .values(data)
-    .returning({ id: schema.users.id });
-
-  const user = await findUserById(row.id);
-  if (!user) throw new Error("Failed to create user");
-  return user;
+    .select({ n: sql<number>`COUNT(*)::int` })
+    .from(schema.users);
+  return Number(row?.n ?? 0);
 }
 
-export async function createOrGetOwner(): Promise<User> {
-  const existingOwner = await findUserByEmail(env.ownerEmail);
-  if (existingOwner) return existingOwner;
-  
-  const hashedPassword = await hashPassword(env.ownerPassword);
-  return createUser({
+async function createUser(data: InsertUser): Promise<void> {
+  await getDb().insert(schema.users).values(data).onConflictDoNothing();
+}
+
+// First-run setup only: creates the owner ("owner") and manager ("manager")
+// accounts from the env passwords when the users table is completely empty.
+// Once any account exists this does nothing, so renaming an account can
+// never let the original setup credentials recreate one.
+export async function bootstrapAccountsIfEmpty(): Promise<void> {
+  if ((await countUsers()) > 0) return;
+
+  await createUser({
     email: env.ownerEmail,
-    passwordHash: hashedPassword,
+    username: "owner",
+    passwordHash: await hashPassword(env.ownerPassword),
     name: "Owner",
     role: "admin",
   });
-}
-
-export async function createOrGetManager(): Promise<User> {
-  const managerEmail = env.managerEmail || "manager@nativeresort.com";
-  const existingManager = await findUserByEmail(managerEmail);
-  if (existingManager) return existingManager;
-  
-  const managerPassword = env.managerPassword || "Manager@123";
-  const hashedPassword = await hashPassword(managerPassword);
-  return createUser({
-    email: managerEmail,
-    passwordHash: hashedPassword,
+  await createUser({
+    email: env.managerEmail || "manager@nativeresort.com",
+    username: "manager",
+    passwordHash: await hashPassword(env.managerPassword || "Manager@123"),
     name: "Manager",
     role: "manager",
   });

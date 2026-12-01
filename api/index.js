@@ -12,7 +12,7 @@ import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 
 // server/auth-router.ts
 import { TRPCError as TRPCError2 } from "@trpc/server";
-import { z as z2 } from "zod";
+import { z as z3 } from "zod";
 
 // contracts/constants.ts
 var Session = {
@@ -132,7 +132,12 @@ var expenseCategoryEnum = pgEnum("expense_category", [
 var users = pgTable("users", {
   id: serial("id").primaryKey(),
   email: varchar("email", { length: 320 }).notNull().unique(),
+  // Login ID (lowercase, 3–32 chars of a-z 0-9 . _ -). Changeable on /account.
+  username: varchar("username", { length: 64 }).notNull().unique(),
   passwordHash: varchar("password_hash", { length: 255 }).notNull(),
+  // Bumped on every password change/reset; tokens carrying an older value
+  // are rejected, which signs the user out on all other devices.
+  tokenVersion: integer("token_version").default(0).notNull(),
   name: varchar("name", { length: 255 }),
   avatar: text("avatar"),
   role: userRoleEnum("role").default("user").notNull(),
@@ -387,23 +392,33 @@ var adminQuery = authedQuery.use(requireRole("admin"));
 var managerQuery = authedQuery.use(requireRole(["admin", "manager"]));
 
 // server/queries/users.ts
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 // server/lib/auth.ts
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import { z as z2 } from "zod";
 var SALT_ROUNDS = 10;
+var usernameSchema = z2.string().trim().toLowerCase().regex(
+  /^[a-z0-9._-]{3,32}$/,
+  "Username must be 3\u201332 characters: letters, numbers, dot, underscore or hyphen"
+);
+var newPasswordSchema = z2.string().min(8, "Password must be at least 8 characters").max(128, "Password is too long");
 async function hashPassword(password) {
   return bcrypt.hash(password, SALT_ROUNDS);
 }
 async function verifyPassword(password, hash) {
   return bcrypt.compare(password, hash);
 }
-function generateToken(userId, email, role) {
+function generateToken(user) {
   const options = {
     expiresIn: env.jwtExpiresIn || "7d"
   };
-  return jwt.sign({ userId, email, role }, env.jwtSecret, options);
+  return jwt.sign(
+    { userId: user.id, role: user.role, tv: user.tokenVersion },
+    env.jwtSecret,
+    options
+  );
 }
 function verifyToken(token) {
   try {
@@ -421,79 +436,62 @@ function getTokenFromHeaders(headers) {
 }
 
 // server/queries/users.ts
-async function findUserByEmail(email) {
-  const rows = await getDb().select().from(users).where(eq(users.email, email)).limit(1);
+async function findUserByUsername(username) {
+  const rows = await getDb().select().from(users).where(eq(users.username, username.trim().toLowerCase())).limit(1);
   return rows.at(0);
 }
 async function findUserById(id) {
   const rows = await getDb().select().from(users).where(eq(users.id, id)).limit(1);
   return rows.at(0);
 }
-async function createUser(data) {
-  const [row] = await getDb().insert(users).values(data).returning({ id: users.id });
-  const user = await findUserById(row.id);
-  if (!user) throw new Error("Failed to create user");
-  return user;
+async function countUsers() {
+  const [row] = await getDb().select({ n: sql`COUNT(*)::int` }).from(users);
+  return Number(row?.n ?? 0);
 }
-async function createOrGetOwner() {
-  const existingOwner = await findUserByEmail(env.ownerEmail);
-  if (existingOwner) return existingOwner;
-  const hashedPassword = await hashPassword(env.ownerPassword);
-  return createUser({
+async function createUser(data) {
+  await getDb().insert(users).values(data).onConflictDoNothing();
+}
+async function bootstrapAccountsIfEmpty() {
+  if (await countUsers() > 0) return;
+  await createUser({
     email: env.ownerEmail,
-    passwordHash: hashedPassword,
+    username: "owner",
+    passwordHash: await hashPassword(env.ownerPassword),
     name: "Owner",
     role: "admin"
   });
-}
-async function createOrGetManager() {
-  const managerEmail = env.managerEmail || "manager@nativeresort.com";
-  const existingManager = await findUserByEmail(managerEmail);
-  if (existingManager) return existingManager;
-  const managerPassword = env.managerPassword || "Manager@123";
-  const hashedPassword = await hashPassword(managerPassword);
-  return createUser({
-    email: managerEmail,
-    passwordHash: hashedPassword,
+  await createUser({
+    email: env.managerEmail || "manager@nativeresort.com",
+    username: "manager",
+    passwordHash: await hashPassword(env.managerPassword || "Manager@123"),
     name: "Manager",
     role: "manager"
   });
 }
 
 // server/auth-router.ts
-var loginSchema = z2.object({
-  email: z2.string().email(),
-  password: z2.string().min(6)
+var loginSchema = z3.object({
+  username: z3.string().trim().min(1, "Enter your username"),
+  password: z3.string().min(1, "Enter your password")
 });
+var invalid = () => new TRPCError2({ code: "UNAUTHORIZED", message: "Invalid username or password" });
 var authRouter = createRouter({
   login: publicQuery.input(loginSchema).mutation(async ({ input }) => {
-    const { email, password } = input;
-    let user = await findUserByEmail(email);
+    let user = await findUserByUsername(input.username);
     if (!user) {
-      await createOrGetOwner();
-      await createOrGetManager();
-      user = await findUserByEmail(email);
+      await bootstrapAccountsIfEmpty();
+      user = await findUserByUsername(input.username);
     }
-    if (!user) {
-      throw new TRPCError2({
-        code: "UNAUTHORIZED",
-        message: "Invalid email or password"
-      });
+    if (!user) throw invalid();
+    if (!await verifyPassword(input.password, user.passwordHash)) {
+      throw invalid();
     }
-    const isValidPassword = await verifyPassword(password, user.passwordHash);
-    if (!isValidPassword) {
-      throw new TRPCError2({
-        code: "UNAUTHORIZED",
-        message: "Invalid email or password"
-      });
-    }
-    const token = generateToken(user.id, user.email, user.role);
     return {
       success: true,
-      token,
+      token: generateToken(user),
       user: {
         id: user.id,
-        email: user.email,
+        username: user.username,
         name: user.name,
         role: user.role
       }
@@ -508,6 +506,7 @@ var authRouter = createRouter({
     }
     return {
       id: ctx.user.id,
+      username: ctx.user.username,
       email: ctx.user.email,
       name: ctx.user.name,
       role: ctx.user.role,
@@ -520,7 +519,7 @@ var authRouter = createRouter({
 });
 
 // server/menu-router.ts
-import { z as z3 } from "zod";
+import { z as z4 } from "zod";
 import { eq as eq2, desc } from "drizzle-orm";
 var menuRouter = createRouter({
   list: authedQuery.query(async () => {
@@ -531,17 +530,17 @@ var menuRouter = createRouter({
     const db = getDb();
     return db.select().from(menuItems).orderBy(desc(menuItems.createdAt));
   }),
-  getById: authedQuery.input(z3.object({ id: z3.number() })).query(async ({ input }) => {
+  getById: authedQuery.input(z4.object({ id: z4.number() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select().from(menuItems).where(eq2(menuItems.id, input.id)).limit(1);
     return rows.at(0) ?? null;
   }),
   create: authedQuery.input(
-    z3.object({
-      name: z3.string().min(1),
-      category: z3.string().min(1),
-      price: z3.string().or(z3.number()),
-      stockCount: z3.number().optional()
+    z4.object({
+      name: z4.string().min(1),
+      category: z4.string().min(1),
+      price: z4.string().or(z4.number()),
+      stockCount: z4.number().optional()
     })
   ).mutation(async ({ input }) => {
     const db = getDb();
@@ -555,13 +554,13 @@ var menuRouter = createRouter({
     return { success: true };
   }),
   update: authedQuery.input(
-    z3.object({
-      id: z3.number(),
-      name: z3.string().min(1),
-      category: z3.string().min(1),
-      price: z3.string().or(z3.number()),
-      stockCount: z3.number().optional(),
-      active: z3.enum(["yes", "no"]).optional()
+    z4.object({
+      id: z4.number(),
+      name: z4.string().min(1),
+      category: z4.string().min(1),
+      price: z4.string().or(z4.number()),
+      stockCount: z4.number().optional(),
+      active: z4.enum(["yes", "no"]).optional()
     })
   ).mutation(async ({ input }) => {
     const db = getDb();
@@ -575,7 +574,7 @@ var menuRouter = createRouter({
     }).where(eq2(menuItems.id, input.id));
     return { success: true };
   }),
-  delete: authedQuery.input(z3.object({ id: z3.number() })).mutation(async ({ input }) => {
+  delete: authedQuery.input(z4.object({ id: z4.number() })).mutation(async ({ input }) => {
     const db = getDb();
     await db.update(menuItems).set({ active: "no" }).where(eq2(menuItems.id, input.id));
     return { success: true };
@@ -588,14 +587,14 @@ var menuRouter = createRouter({
 });
 
 // server/sales-router.ts
-import { z as z4 } from "zod";
-import { eq as eq3, desc as desc2, gte, lte, and, sql } from "drizzle-orm";
+import { z as z5 } from "zod";
+import { eq as eq3, desc as desc2, gte, lte, and, sql as sql2 } from "drizzle-orm";
 var salesRouter = createRouter({
   list: authedQuery.query(async () => {
     const db = getDb();
     return db.select().from(sales).orderBy(desc2(sales.dateTime));
   }),
-  listByDateRange: authedQuery.input(z4.object({ from: z4.string(), to: z4.string() })).query(async ({ input }) => {
+  listByDateRange: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
     const db = getDb();
     return db.select().from(sales).where(
       and(
@@ -605,24 +604,24 @@ var salesRouter = createRouter({
     ).orderBy(desc2(sales.dateTime));
   }),
   create: authedQuery.input(
-    z4.object({
-      customerName: z4.string().optional().default("Walk-in Customer"),
-      items: z4.array(
-        z4.object({
-          name: z4.string(),
-          quantity: z4.number(),
-          unitPrice: z4.number(),
-          total: z4.number()
+    z5.object({
+      customerName: z5.string().optional().default("Walk-in Customer"),
+      items: z5.array(
+        z5.object({
+          name: z5.string(),
+          quantity: z5.number(),
+          unitPrice: z5.number(),
+          total: z5.number()
         })
       ),
-      totalAmount: z4.number(),
-      discountType: z4.enum(["percentage", "flat"]).optional().default("flat"),
-      discountValue: z4.number().optional().default(0),
-      taxPercent: z4.number().optional().default(0),
-      paymentMethod: z4.enum(["cash", "e_transaction"]),
-      source: z4.enum(["dine_in", "online_order", "other"]),
-      dateTime: z4.string(),
-      note: z4.string().optional()
+      totalAmount: z5.number(),
+      discountType: z5.enum(["percentage", "flat"]).optional().default("flat"),
+      discountValue: z5.number().optional().default(0),
+      taxPercent: z5.number().optional().default(0),
+      paymentMethod: z5.enum(["cash", "e_transaction"]),
+      source: z5.enum(["dine_in", "online_order", "other"]),
+      dateTime: z5.string(),
+      note: z5.string().optional()
     })
   ).mutation(async ({ input, ctx }) => {
     const db = getDb();
@@ -641,12 +640,12 @@ var salesRouter = createRouter({
     }).returning({ id: sales.id });
     return { id: row.id, success: true };
   }),
-  getById: authedQuery.input(z4.object({ id: z4.number() })).query(async ({ input }) => {
+  getById: authedQuery.input(z5.object({ id: z5.number() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select().from(sales).where(eq3(sales.id, input.id)).limit(1);
     return rows.at(0) ?? null;
   }),
-  delete: authedQuery.input(z4.object({ id: z4.number() })).mutation(async ({ input }) => {
+  delete: authedQuery.input(z5.object({ id: z5.number() })).mutation(async ({ input }) => {
     const db = getDb();
     await db.delete(sales).where(eq3(sales.id, input.id));
     return { success: true };
@@ -656,16 +655,16 @@ var salesRouter = createRouter({
     const today = /* @__PURE__ */ new Date();
     today.setHours(0, 0, 0, 0);
     const rows = await db.select({
-      total: sql`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql`COUNT(*)::int`
+      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql2`COUNT(*)::int`
     }).from(sales).where(gte(sales.dateTime, today));
     return rows[0];
   }),
-  summaryByDateRange: authedQuery.input(z4.object({ from: z4.string(), to: z4.string() })).query(async ({ input }) => {
+  summaryByDateRange: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      total: sql`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql`COUNT(*)::int`
+      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql2`COUNT(*)::int`
     }).from(sales).where(
       and(
         gte(sales.dateTime, new Date(input.from)),
@@ -674,40 +673,40 @@ var salesRouter = createRouter({
     );
     return rows[0];
   }),
-  dailyBreakdown: authedQuery.input(z4.object({ from: z4.string(), to: z4.string() })).query(async ({ input }) => {
+  dailyBreakdown: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      date: sql`to_char(${sales.dateTime}, 'YYYY-MM-DD')`,
-      total: sql`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql`COUNT(*)::int`
+      date: sql2`to_char(${sales.dateTime}, 'YYYY-MM-DD')`,
+      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql2`COUNT(*)::int`
     }).from(sales).where(
       and(
         gte(sales.dateTime, new Date(input.from)),
         lte(sales.dateTime, new Date(input.to))
       )
-    ).groupBy(sql`to_char(${sales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql`to_char(${sales.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql2`to_char(${sales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql2`to_char(${sales.dateTime}, 'YYYY-MM-DD')`);
     return rows;
   }),
   update: authedQuery.input(
-    z4.object({
-      id: z4.number(),
-      customerName: z4.string().optional(),
-      items: z4.array(
-        z4.object({
-          name: z4.string(),
-          quantity: z4.number(),
-          unitPrice: z4.number(),
-          total: z4.number()
+    z5.object({
+      id: z5.number(),
+      customerName: z5.string().optional(),
+      items: z5.array(
+        z5.object({
+          name: z5.string(),
+          quantity: z5.number(),
+          unitPrice: z5.number(),
+          total: z5.number()
         })
       ),
-      totalAmount: z4.number(),
-      discountType: z4.enum(["percentage", "flat"]).optional(),
-      discountValue: z4.number().optional(),
-      taxPercent: z4.number().optional(),
-      paymentMethod: z4.enum(["cash", "e_transaction"]),
-      source: z4.enum(["dine_in", "online_order", "other"]),
-      dateTime: z4.string(),
-      note: z4.string().optional()
+      totalAmount: z5.number(),
+      discountType: z5.enum(["percentage", "flat"]).optional(),
+      discountValue: z5.number().optional(),
+      taxPercent: z5.number().optional(),
+      paymentMethod: z5.enum(["cash", "e_transaction"]),
+      source: z5.enum(["dine_in", "online_order", "other"]),
+      dateTime: z5.string(),
+      note: z5.string().optional()
     })
   ).mutation(async ({ input }) => {
     const db = getDb();
@@ -725,36 +724,36 @@ var salesRouter = createRouter({
     }).where(eq3(sales.id, input.id));
     return { success: true };
   }),
-  monthlyBreakdown: authedQuery.input(z4.object({ year: z4.number() })).query(async ({ input }) => {
+  monthlyBreakdown: authedQuery.input(z5.object({ year: z5.number() })).query(async ({ input }) => {
     const db = getDb();
     const from = new Date(input.year, 0, 1);
     const to = new Date(input.year + 1, 0, 1);
     const rows = await db.select({
-      month: sql`EXTRACT(MONTH FROM ${sales.dateTime})::int`,
-      total: sql`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql`COUNT(*)::int`
+      month: sql2`EXTRACT(MONTH FROM ${sales.dateTime})::int`,
+      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql2`COUNT(*)::int`
     }).from(sales).where(
       and(
         gte(sales.dateTime, from),
         lte(sales.dateTime, to)
       )
-    ).groupBy(sql`EXTRACT(MONTH FROM ${sales.dateTime})`).orderBy(sql`EXTRACT(MONTH FROM ${sales.dateTime})`);
+    ).groupBy(sql2`EXTRACT(MONTH FROM ${sales.dateTime})`).orderBy(sql2`EXTRACT(MONTH FROM ${sales.dateTime})`);
     return rows;
   }),
   yearlyBreakdown: authedQuery.query(async () => {
     const db = getDb();
     const rows = await db.select({
-      year: sql`EXTRACT(YEAR FROM ${sales.dateTime})::int`,
-      total: sql`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql`COUNT(*)::int`
-    }).from(sales).groupBy(sql`EXTRACT(YEAR FROM ${sales.dateTime})`).orderBy(sql`EXTRACT(YEAR FROM ${sales.dateTime})`);
+      year: sql2`EXTRACT(YEAR FROM ${sales.dateTime})::int`,
+      total: sql2`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql2`COUNT(*)::int`
+    }).from(sales).groupBy(sql2`EXTRACT(YEAR FROM ${sales.dateTime})`).orderBy(sql2`EXTRACT(YEAR FROM ${sales.dateTime})`);
     return rows;
   }),
   sellingRankings: authedQuery.input(
-    z4.object({
-      from: z4.string(),
-      to: z4.string(),
-      limit: z4.number().default(10)
+    z5.object({
+      from: z5.string(),
+      to: z5.string(),
+      limit: z5.number().default(10)
     })
   ).query(async ({ input }) => {
     const db = getDb();
@@ -785,19 +784,19 @@ var salesRouter = createRouter({
 });
 
 // server/expenses-router.ts
-import { z as z5 } from "zod";
-import { eq as eq4, desc as desc3, gte as gte2, lte as lte2, and as and2, sql as sql2 } from "drizzle-orm";
+import { z as z6 } from "zod";
+import { eq as eq4, desc as desc3, gte as gte2, lte as lte2, and as and2, sql as sql3 } from "drizzle-orm";
 var expensesRouter = createRouter({
   list: authedQuery.query(async () => {
     const db = getDb();
     return db.select().from(expenses).orderBy(desc3(expenses.dateTime));
   }),
-  delete: authedQuery.input(z5.object({ id: z5.number() })).mutation(async ({ input }) => {
+  delete: authedQuery.input(z6.object({ id: z6.number() })).mutation(async ({ input }) => {
     const db = getDb();
     await db.delete(expenses).where(eq4(expenses.id, input.id));
     return { success: true };
   }),
-  listByDateRange: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
+  listByDateRange: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
     const db = getDb();
     return db.select().from(expenses).where(
       and2(
@@ -807,12 +806,12 @@ var expensesRouter = createRouter({
     ).orderBy(desc3(expenses.dateTime));
   }),
   create: authedQuery.input(
-    z5.object({
-      name: z5.string().min(1),
-      amount: z5.number(),
-      quantity: z5.number().int().min(0).default(0),
-      total: z5.number().default(0),
-      category: z5.enum([
+    z6.object({
+      name: z6.string().min(1),
+      amount: z6.number(),
+      quantity: z6.number().int().min(0).default(0),
+      total: z6.number().default(0),
+      category: z6.enum([
         "food",
         "supplies",
         "utilities",
@@ -823,11 +822,11 @@ var expensesRouter = createRouter({
       ]),
       // Optional: the expense form no longer records payment info; payment
       // is settled separately via vendorPayments.
-      paymentMethod: z5.enum(["cash", "e_transaction", "bank_transfer"]).optional(),
-      paidTo: z5.string().optional(),
-      receiptUrl: z5.string().optional(),
-      dateTime: z5.string(),
-      note: z5.string().optional()
+      paymentMethod: z6.enum(["cash", "e_transaction", "bank_transfer"]).optional(),
+      paidTo: z6.string().optional(),
+      receiptUrl: z6.string().optional(),
+      dateTime: z6.string(),
+      note: z6.string().optional()
     })
   ).mutation(async ({ input, ctx }) => {
     const db = getDb();
@@ -847,14 +846,14 @@ var expensesRouter = createRouter({
     return { success: true };
   }),
   createMultiple: authedQuery.input(
-    z5.object({
-      expenses: z5.array(
-        z5.object({
-          name: z5.string().min(1),
-          amount: z5.number(),
-          quantity: z5.number().int().min(0).default(0),
-          total: z5.number().default(0),
-          category: z5.enum([
+    z6.object({
+      expenses: z6.array(
+        z6.object({
+          name: z6.string().min(1),
+          amount: z6.number(),
+          quantity: z6.number().int().min(0).default(0),
+          total: z6.number().default(0),
+          category: z6.enum([
             "food",
             "supplies",
             "utilities",
@@ -863,11 +862,11 @@ var expensesRouter = createRouter({
             "rent",
             "other"
           ]),
-          paymentMethod: z5.enum(["cash", "e_transaction", "bank_transfer"]).optional(),
-          paidTo: z5.string().optional().nullable(),
-          receiptUrl: z5.string().optional(),
-          dateTime: z5.string(),
-          note: z5.string().optional()
+          paymentMethod: z6.enum(["cash", "e_transaction", "bank_transfer"]).optional(),
+          paidTo: z6.string().optional().nullable(),
+          receiptUrl: z6.string().optional(),
+          dateTime: z6.string(),
+          note: z6.string().optional()
         })
       )
     })
@@ -891,13 +890,13 @@ var expensesRouter = createRouter({
     return { success: true, count: rows.length };
   }),
   update: authedQuery.input(
-    z5.object({
-      id: z5.number(),
-      name: z5.string(),
-      amount: z5.number(),
-      quantity: z5.number().int().min(0).optional(),
-      total: z5.number().optional(),
-      category: z5.enum([
+    z6.object({
+      id: z6.number(),
+      name: z6.string(),
+      amount: z6.number(),
+      quantity: z6.number().int().min(0).optional(),
+      total: z6.number().optional(),
+      category: z6.enum([
         "food",
         "supplies",
         "utilities",
@@ -906,11 +905,11 @@ var expensesRouter = createRouter({
         "rent",
         "other"
       ]),
-      paymentMethod: z5.enum(["cash", "e_transaction", "bank_transfer"]).optional(),
-      paidTo: z5.string().nullable().optional(),
-      receiptUrl: z5.string().nullable().optional(),
-      dateTime: z5.string(),
-      note: z5.string().nullable().optional()
+      paymentMethod: z6.enum(["cash", "e_transaction", "bank_transfer"]).optional(),
+      paidTo: z6.string().nullable().optional(),
+      receiptUrl: z6.string().nullable().optional(),
+      dateTime: z6.string(),
+      note: z6.string().nullable().optional()
     })
   ).mutation(async ({ input }) => {
     const db = getDb();
@@ -936,16 +935,16 @@ var expensesRouter = createRouter({
     const today = /* @__PURE__ */ new Date();
     today.setHours(0, 0, 0, 0);
     const rows = await db.select({
-      total: sql2`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(expenses).where(gte2(expenses.dateTime, today));
     return rows[0];
   }),
-  summaryByDateRange: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
+  summaryByDateRange: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      total: sql2`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(expenses).where(
       and2(
         gte2(expenses.dateTime, new Date(input.from)),
@@ -954,51 +953,51 @@ var expensesRouter = createRouter({
     );
     return rows[0];
   }),
-  dailyBreakdown: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
+  dailyBreakdown: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
-      date: sql2`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`,
-      total: sql2`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      date: sql3`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`,
+      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(expenses).where(
       and2(
         gte2(expenses.dateTime, new Date(input.from)),
         lte2(expenses.dateTime, new Date(input.to))
       )
-    ).groupBy(sql2`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`).orderBy(sql2`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql3`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`).orderBy(sql3`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`);
     return rows;
   }),
-  monthlyBreakdown: authedQuery.input(z5.object({ year: z5.number() })).query(async ({ input }) => {
+  monthlyBreakdown: authedQuery.input(z6.object({ year: z6.number() })).query(async ({ input }) => {
     const db = getDb();
     const from = new Date(input.year, 0, 1);
     const to = new Date(input.year + 1, 0, 1);
     const rows = await db.select({
-      month: sql2`EXTRACT(MONTH FROM ${expenses.dateTime})::int`,
-      total: sql2`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      month: sql3`EXTRACT(MONTH FROM ${expenses.dateTime})::int`,
+      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(expenses).where(
       and2(
         gte2(expenses.dateTime, from),
         lte2(expenses.dateTime, to)
       )
-    ).groupBy(sql2`EXTRACT(MONTH FROM ${expenses.dateTime})`).orderBy(sql2`EXTRACT(MONTH FROM ${expenses.dateTime})`);
+    ).groupBy(sql3`EXTRACT(MONTH FROM ${expenses.dateTime})`).orderBy(sql3`EXTRACT(MONTH FROM ${expenses.dateTime})`);
     return rows;
   }),
   yearlyBreakdown: authedQuery.query(async () => {
     const db = getDb();
     const rows = await db.select({
-      year: sql2`EXTRACT(YEAR FROM ${expenses.dateTime})::int`,
-      total: sql2`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql2`COUNT(*)::int`
-    }).from(expenses).groupBy(sql2`EXTRACT(YEAR FROM ${expenses.dateTime})`).orderBy(sql2`EXTRACT(YEAR FROM ${expenses.dateTime})`);
+      year: sql3`EXTRACT(YEAR FROM ${expenses.dateTime})::int`,
+      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql3`COUNT(*)::int`
+    }).from(expenses).groupBy(sql3`EXTRACT(YEAR FROM ${expenses.dateTime})`).orderBy(sql3`EXTRACT(YEAR FROM ${expenses.dateTime})`);
     return rows;
   }),
-  categoryBreakdown: authedQuery.input(z5.object({ from: z5.string(), to: z5.string() })).query(async ({ input }) => {
+  categoryBreakdown: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
     const db = getDb();
     const rows = await db.select({
       category: expenses.category,
-      total: sql2`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql2`COUNT(*)::int`
+      total: sql3`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql3`COUNT(*)::int`
     }).from(expenses).where(
       and2(
         gte2(expenses.dateTime, new Date(input.from)),
@@ -1010,15 +1009,15 @@ var expensesRouter = createRouter({
 });
 
 // server/camping-router.ts
-import { z as z6 } from "zod";
-import { eq as eq5, desc as desc4, gte as gte3, lte as lte3, and as and3, sql as sql3 } from "drizzle-orm";
+import { z as z7 } from "zod";
+import { eq as eq5, desc as desc4, gte as gte3, lte as lte3, and as and3, sql as sql4 } from "drizzle-orm";
 var campingRouter = createRouter({
   sales: {
     list: authedQuery.query(async () => {
       const db = getDb();
       return db.select().from(campingSales).orderBy(desc4(campingSales.dateTime));
     }),
-    listByDateRange: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
+    listByDateRange: authedQuery.input(z7.object({ from: z7.string(), to: z7.string() })).query(async ({ input }) => {
       const db = getDb();
       return db.select().from(campingSales).where(
         and3(
@@ -1028,23 +1027,23 @@ var campingRouter = createRouter({
       ).orderBy(desc4(campingSales.dateTime));
     }),
     create: authedQuery.input(
-      z6.object({
-        customerName: z6.string().min(1),
-        checkIn: z6.string(),
-        checkOut: z6.string(),
-        peopleCount: z6.number(),
-        numberOfCamps: z6.number(),
-        services: z6.array(z6.object({ name: z6.string(), price: z6.number() })),
-        nights: z6.number(),
-        spotTotal: z6.number(),
-        servicesTotal: z6.number(),
-        totalAmount: z6.number(),
-        discountType: z6.enum(["percentage", "flat"]).optional().default("flat"),
-        discountValue: z6.number().optional().default(0),
-        taxPercent: z6.number().optional().default(0),
-        paymentMethod: z6.enum(["cash", "e_transaction"]),
-        dateTime: z6.string(),
-        note: z6.string().optional()
+      z7.object({
+        customerName: z7.string().min(1),
+        checkIn: z7.string(),
+        checkOut: z7.string(),
+        peopleCount: z7.number(),
+        numberOfCamps: z7.number(),
+        services: z7.array(z7.object({ name: z7.string(), price: z7.number() })),
+        nights: z7.number(),
+        spotTotal: z7.number(),
+        servicesTotal: z7.number(),
+        totalAmount: z7.number(),
+        discountType: z7.enum(["percentage", "flat"]).optional().default("flat"),
+        discountValue: z7.number().optional().default(0),
+        taxPercent: z7.number().optional().default(0),
+        paymentMethod: z7.enum(["cash", "e_transaction"]),
+        dateTime: z7.string(),
+        note: z7.string().optional()
       })
     ).mutation(async ({ input, ctx }) => {
       const db = getDb();
@@ -1069,7 +1068,7 @@ var campingRouter = createRouter({
       }).returning({ id: campingSales.id });
       return { id: row.id, success: true };
     }),
-    delete: authedQuery.input(z6.object({ id: z6.number() })).mutation(async ({ input }) => {
+    delete: authedQuery.input(z7.object({ id: z7.number() })).mutation(async ({ input }) => {
       const db = getDb();
       await db.delete(campingSales).where(eq5(campingSales.id, input.id));
       return { success: true };
@@ -1079,16 +1078,16 @@ var campingRouter = createRouter({
       const today = /* @__PURE__ */ new Date();
       today.setHours(0, 0, 0, 0);
       const rows = await db.select({
-        total: sql3`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql3`COUNT(*)::int`
+        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql4`COUNT(*)::int`
       }).from(campingSales).where(gte3(campingSales.dateTime, today));
       return rows[0];
     }),
-    summaryByDateRange: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
+    summaryByDateRange: authedQuery.input(z7.object({ from: z7.string(), to: z7.string() })).query(async ({ input }) => {
       const db = getDb();
       const rows = await db.select({
-        total: sql3`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql3`COUNT(*)::int`
+        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql4`COUNT(*)::int`
       }).from(campingSales).where(
         and3(
           gte3(campingSales.dateTime, new Date(input.from)),
@@ -1097,55 +1096,55 @@ var campingRouter = createRouter({
       );
       return rows[0];
     }),
-    dailyBreakdown: authedQuery.input(z6.object({ from: z6.string(), to: z6.string() })).query(async ({ input }) => {
+    dailyBreakdown: authedQuery.input(z7.object({ from: z7.string(), to: z7.string() })).query(async ({ input }) => {
       const db = getDb();
       const rows = await db.select({
-        date: sql3`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`,
-        total: sql3`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql3`COUNT(*)::int`
+        date: sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`,
+        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql4`COUNT(*)::int`
       }).from(campingSales).where(
         and3(
           gte3(campingSales.dateTime, new Date(input.from)),
           lte3(campingSales.dateTime, new Date(input.to))
         )
-      ).groupBy(sql3`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql3`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`);
+      ).groupBy(sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`);
       return rows;
     }),
-    monthlyBreakdown: authedQuery.input(z6.object({ year: z6.number() })).query(async ({ input }) => {
+    monthlyBreakdown: authedQuery.input(z7.object({ year: z7.number() })).query(async ({ input }) => {
       const db = getDb();
       const from = new Date(input.year, 0, 1);
       const to = new Date(input.year + 1, 0, 1);
       const rows = await db.select({
-        month: sql3`EXTRACT(MONTH FROM ${campingSales.dateTime})::int`,
-        total: sql3`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql3`COUNT(*)::int`
+        month: sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})::int`,
+        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql4`COUNT(*)::int`
       }).from(campingSales).where(
         and3(
           gte3(campingSales.dateTime, from),
           lte3(campingSales.dateTime, to)
         )
-      ).groupBy(sql3`EXTRACT(MONTH FROM ${campingSales.dateTime})`).orderBy(sql3`EXTRACT(MONTH FROM ${campingSales.dateTime})`);
+      ).groupBy(sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})`).orderBy(sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})`);
       return rows;
     }),
     update: authedQuery.input(
-      z6.object({
-        id: z6.number(),
-        customerName: z6.string(),
-        checkIn: z6.string(),
-        checkOut: z6.string(),
-        peopleCount: z6.number(),
-        numberOfCamps: z6.number(),
-        services: z6.array(z6.object({ name: z6.string(), price: z6.number() })),
-        nights: z6.number(),
-        spotTotal: z6.number(),
-        servicesTotal: z6.number(),
-        totalAmount: z6.number(),
-        discountType: z6.enum(["percentage", "flat"]).optional(),
-        discountValue: z6.number().optional(),
-        taxPercent: z6.number().optional(),
-        paymentMethod: z6.enum(["cash", "e_transaction"]),
-        dateTime: z6.string(),
-        note: z6.string().optional()
+      z7.object({
+        id: z7.number(),
+        customerName: z7.string(),
+        checkIn: z7.string(),
+        checkOut: z7.string(),
+        peopleCount: z7.number(),
+        numberOfCamps: z7.number(),
+        services: z7.array(z7.object({ name: z7.string(), price: z7.number() })),
+        nights: z7.number(),
+        spotTotal: z7.number(),
+        servicesTotal: z7.number(),
+        totalAmount: z7.number(),
+        discountType: z7.enum(["percentage", "flat"]).optional(),
+        discountValue: z7.number().optional(),
+        taxPercent: z7.number().optional(),
+        paymentMethod: z7.enum(["cash", "e_transaction"]),
+        dateTime: z7.string(),
+        note: z7.string().optional()
       })
     ).mutation(async ({ input }) => {
       const db = getDb();
@@ -1172,26 +1171,26 @@ var campingRouter = createRouter({
     yearlyBreakdown: authedQuery.query(async () => {
       const db = getDb();
       const rows = await db.select({
-        year: sql3`EXTRACT(YEAR FROM ${campingSales.dateTime})::int`,
-        total: sql3`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-        count: sql3`COUNT(*)::int`
-      }).from(campingSales).groupBy(sql3`EXTRACT(YEAR FROM ${campingSales.dateTime})`).orderBy(sql3`EXTRACT(YEAR FROM ${campingSales.dateTime})`);
+        year: sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})::int`,
+        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+        count: sql4`COUNT(*)::int`
+      }).from(campingSales).groupBy(sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})`).orderBy(sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})`);
       return rows;
     })
   }
 });
 
 // server/reports-router.ts
-import { z as z7 } from "zod";
-import { gte as gte4, lte as lte4, and as and4, desc as desc5, sql as sql4 } from "drizzle-orm";
+import { z as z8 } from "zod";
+import { gte as gte4, lte as lte4, and as and4, desc as desc5, sql as sql5 } from "drizzle-orm";
 var reportsRouter = createRouter({
-  profitLoss: authedQuery.input(z7.object({ from: z7.string(), to: z7.string() })).query(async ({ input }) => {
+  profitLoss: authedQuery.input(z8.object({ from: z8.string(), to: z8.string() })).query(async ({ input }) => {
     const db = getDb();
     const fromDate = new Date(input.from);
     const toDate = new Date(input.to);
     const [salesRows] = await db.select({
-      total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
-      count: sql4`COUNT(*)::int`
+      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`,
+      count: sql5`COUNT(*)::int`
     }).from(sales).where(
       and4(
         gte4(sales.dateTime, fromDate),
@@ -1199,8 +1198,8 @@ var reportsRouter = createRouter({
       )
     );
     const [expenseRows] = await db.select({
-      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql4`COUNT(*)::int`
+      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql5`COUNT(*)::int`
     }).from(expenses).where(
       and4(
         gte4(expenses.dateTime, fromDate),
@@ -1208,8 +1207,8 @@ var reportsRouter = createRouter({
       )
     );
     const [campingRows] = await db.select({
-      total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
-      count: sql4`COUNT(*)::int`
+      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`,
+      count: sql5`COUNT(*)::int`
     }).from(campingSales).where(
       and4(
         gte4(campingSales.dateTime, fromDate),
@@ -1234,37 +1233,37 @@ var reportsRouter = createRouter({
       campingCount: Number(campingRows?.count ?? 0)
     };
   }),
-  dailyProfitLoss: authedQuery.input(z7.object({ from: z7.string(), to: z7.string() })).query(async ({ input }) => {
+  dailyProfitLoss: authedQuery.input(z8.object({ from: z8.string(), to: z8.string() })).query(async ({ input }) => {
     const db = getDb();
     const fromDate = new Date(input.from);
     const toDate = new Date(input.to);
     const salesRows = await db.select({
-      date: sql4`to_char(${sales.dateTime}, 'YYYY-MM-DD')`,
-      total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      date: sql5`to_char(${sales.dateTime}, 'YYYY-MM-DD')`,
+      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(
       and4(
         gte4(sales.dateTime, fromDate),
         lte4(sales.dateTime, toDate)
       )
-    ).groupBy(sql4`to_char(${sales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql4`to_char(${sales.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql5`to_char(${sales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql5`to_char(${sales.dateTime}, 'YYYY-MM-DD')`);
     const expenseRows = await db.select({
-      date: sql4`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`,
-      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`
+      date: sql5`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`,
+      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(
       and4(
         gte4(expenses.dateTime, fromDate),
         lte4(expenses.dateTime, toDate)
       )
-    ).groupBy(sql4`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`).orderBy(sql4`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql5`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`).orderBy(sql5`to_char(${expenses.dateTime}, 'YYYY-MM-DD')`);
     const campingRows = await db.select({
-      date: sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`,
-      total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      date: sql5`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`,
+      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(
       and4(
         gte4(campingSales.dateTime, fromDate),
         lte4(campingSales.dateTime, toDate)
       )
-    ).groupBy(sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql4`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`);
+    ).groupBy(sql5`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`).orderBy(sql5`to_char(${campingSales.dateTime}, 'YYYY-MM-DD')`);
     const dateMap = /* @__PURE__ */ new Map();
     for (const row of salesRows) {
       const d = dateMap.get(row.date) || {
@@ -1306,37 +1305,37 @@ var reportsRouter = createRouter({
       (a, b) => a.date.localeCompare(b.date)
     );
   }),
-  monthlyProfitLoss: authedQuery.input(z7.object({ year: z7.number() })).query(async ({ input }) => {
+  monthlyProfitLoss: authedQuery.input(z8.object({ year: z8.number() })).query(async ({ input }) => {
     const db = getDb();
     const fromDate = new Date(input.year, 0, 1);
     const toDate = new Date(input.year + 1, 0, 1);
     const salesRows = await db.select({
-      month: sql4`EXTRACT(MONTH FROM ${sales.dateTime})::int`,
-      total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      month: sql5`EXTRACT(MONTH FROM ${sales.dateTime})::int`,
+      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(
       and4(
         gte4(sales.dateTime, fromDate),
         lte4(sales.dateTime, toDate)
       )
-    ).groupBy(sql4`EXTRACT(MONTH FROM ${sales.dateTime})`).orderBy(sql4`EXTRACT(MONTH FROM ${sales.dateTime})`);
+    ).groupBy(sql5`EXTRACT(MONTH FROM ${sales.dateTime})`).orderBy(sql5`EXTRACT(MONTH FROM ${sales.dateTime})`);
     const expenseRows = await db.select({
-      month: sql4`EXTRACT(MONTH FROM ${expenses.dateTime})::int`,
-      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`
+      month: sql5`EXTRACT(MONTH FROM ${expenses.dateTime})::int`,
+      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(
       and4(
         gte4(expenses.dateTime, fromDate),
         lte4(expenses.dateTime, toDate)
       )
-    ).groupBy(sql4`EXTRACT(MONTH FROM ${expenses.dateTime})`).orderBy(sql4`EXTRACT(MONTH FROM ${expenses.dateTime})`);
+    ).groupBy(sql5`EXTRACT(MONTH FROM ${expenses.dateTime})`).orderBy(sql5`EXTRACT(MONTH FROM ${expenses.dateTime})`);
     const campingRows = await db.select({
-      month: sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})::int`,
-      total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      month: sql5`EXTRACT(MONTH FROM ${campingSales.dateTime})::int`,
+      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(
       and4(
         gte4(campingSales.dateTime, fromDate),
         lte4(campingSales.dateTime, toDate)
       )
-    ).groupBy(sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})`).orderBy(sql4`EXTRACT(MONTH FROM ${campingSales.dateTime})`);
+    ).groupBy(sql5`EXTRACT(MONTH FROM ${campingSales.dateTime})`).orderBy(sql5`EXTRACT(MONTH FROM ${campingSales.dateTime})`);
     const monthMap = /* @__PURE__ */ new Map();
     for (let i = 1; i <= 12; i++) {
       monthMap.set(i, {
@@ -1367,17 +1366,17 @@ var reportsRouter = createRouter({
   yearlyProfitLoss: authedQuery.query(async () => {
     const db = getDb();
     const salesRows = await db.select({
-      year: sql4`EXTRACT(YEAR FROM ${sales.dateTime})::int`,
-      total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`
-    }).from(sales).groupBy(sql4`EXTRACT(YEAR FROM ${sales.dateTime})`).orderBy(sql4`EXTRACT(YEAR FROM ${sales.dateTime})`);
+      year: sql5`EXTRACT(YEAR FROM ${sales.dateTime})::int`,
+      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+    }).from(sales).groupBy(sql5`EXTRACT(YEAR FROM ${sales.dateTime})`).orderBy(sql5`EXTRACT(YEAR FROM ${sales.dateTime})`);
     const expenseRows = await db.select({
-      year: sql4`EXTRACT(YEAR FROM ${expenses.dateTime})::int`,
-      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`
-    }).from(expenses).groupBy(sql4`EXTRACT(YEAR FROM ${expenses.dateTime})`).orderBy(sql4`EXTRACT(YEAR FROM ${expenses.dateTime})`);
+      year: sql5`EXTRACT(YEAR FROM ${expenses.dateTime})::int`,
+      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
+    }).from(expenses).groupBy(sql5`EXTRACT(YEAR FROM ${expenses.dateTime})`).orderBy(sql5`EXTRACT(YEAR FROM ${expenses.dateTime})`);
     const campingRows = await db.select({
-      year: sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})::int`,
-      total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
-    }).from(campingSales).groupBy(sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})`).orderBy(sql4`EXTRACT(YEAR FROM ${campingSales.dateTime})`);
+      year: sql5`EXTRACT(YEAR FROM ${campingSales.dateTime})::int`,
+      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+    }).from(campingSales).groupBy(sql5`EXTRACT(YEAR FROM ${campingSales.dateTime})`).orderBy(sql5`EXTRACT(YEAR FROM ${campingSales.dateTime})`);
     const yearMap = /* @__PURE__ */ new Map();
     for (const row of salesRows) {
       const y = yearMap.get(Number(row.year)) || {
@@ -1417,13 +1416,13 @@ var reportsRouter = createRouter({
     }
     return Array.from(yearMap.values()).sort((a, b) => a.year - b.year);
   }),
-  yearByYearComparison: authedQuery.input(z7.object({ year1: z7.number(), year2: z7.number() })).query(async ({ input }) => {
+  yearByYearComparison: authedQuery.input(z8.object({ year1: z8.number(), year2: z8.number() })).query(async ({ input }) => {
     const db = getDb();
     const getYearData = async (year) => {
       const fromDate = new Date(year, 0, 1);
       const toDate = new Date(year + 1, 0, 1);
       const [salesResult] = await db.select({
-        total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+        total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
       }).from(sales).where(
         and4(
           gte4(sales.dateTime, fromDate),
@@ -1431,7 +1430,7 @@ var reportsRouter = createRouter({
         )
       );
       const [expenseResult] = await db.select({
-        total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`
+        total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
       }).from(expenses).where(
         and4(
           gte4(expenses.dateTime, fromDate),
@@ -1439,7 +1438,7 @@ var reportsRouter = createRouter({
         )
       );
       const [campingResult] = await db.select({
-        total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+        total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
       }).from(campingSales).where(
         and4(
           gte4(campingSales.dateTime, fromDate),
@@ -1475,31 +1474,31 @@ var reportsRouter = createRouter({
     startOfWeek.setDate(today.getDate() - today.getDay());
     const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
     const [todaySales] = await db.select({
-      total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(gte4(sales.dateTime, today));
     const [weekSales] = await db.select({
-      total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(gte4(sales.dateTime, startOfWeek));
     const [monthSales] = await db.select({
-      total: sql4`COALESCE(SUM(${sales.totalAmount}), 0)::float`
+      total: sql5`COALESCE(SUM(${sales.totalAmount}), 0)::float`
     }).from(sales).where(gte4(sales.dateTime, startOfMonth));
     const [todayExpenses] = await db.select({
-      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(gte4(expenses.dateTime, today));
     const [weekExpenses] = await db.select({
-      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(gte4(expenses.dateTime, startOfWeek));
     const [monthExpenses] = await db.select({
-      total: sql4`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql5`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(gte4(expenses.dateTime, startOfMonth));
     const [todayCamping] = await db.select({
-      total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(gte4(campingSales.dateTime, today));
     const [weekCamping] = await db.select({
-      total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(gte4(campingSales.dateTime, startOfWeek));
     const [monthCamping] = await db.select({
-      total: sql4`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
+      total: sql5`COALESCE(SUM(${campingSales.totalAmount}), 0)::float`
     }).from(campingSales).where(gte4(campingSales.dateTime, startOfMonth));
     return {
       today: {
@@ -1536,7 +1535,7 @@ var reportsRouter = createRouter({
 });
 
 // server/data-router.ts
-import { sql as sql5 } from "drizzle-orm";
+import { sql as sql6 } from "drizzle-orm";
 var TABLES = [
   { name: "users", table: users, dateFields: ["createdAt", "updatedAt", "lastSignInAt"] },
   { name: "menu_items", table: menuItems, dateFields: ["createdAt", "updatedAt"] },
@@ -1607,14 +1606,27 @@ var dataRouter = createRouter({
       for (const { name, table, dateFields } of TABLES) {
         const rows = parsed2.tables[name] ?? [];
         if (rows.length === 0) continue;
-        const revived = rows.map((r) => reviveDates(r, dateFields));
+        let revived = rows.map((r) => reviveDates(r, dateFields));
+        if (name === "users") {
+          const used = /* @__PURE__ */ new Set();
+          revived = revived.map((u) => {
+            let username = String(u.username ?? "").trim().toLowerCase();
+            if (!username) {
+              username = u.role === "admin" ? "owner" : u.role === "manager" ? "manager" : "user";
+            }
+            let candidate = username;
+            for (let i = 2; used.has(candidate); i++) candidate = `${username}${i}`;
+            used.add(candidate);
+            return { ...u, username: candidate };
+          });
+        }
         await db.insert(table).values(revived);
       }
       for (const { name } of TABLES) {
         await db.execute(
-          sql5`SELECT setval(
+          sql6`SELECT setval(
                   pg_get_serial_sequence(${name}, 'id'),
-                  GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${sql5.identifier(name)}), 1)
+                  GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${sql6.identifier(name)}), 1)
                 )`
         );
       }
@@ -1635,11 +1647,11 @@ var dataRouter = createRouter({
       const db = getDb();
       let totalRows = 0;
       for (const { table } of TABLES) {
-        const [row] = await db.select({ count: sql5`COUNT(*)::int` }).from(table);
+        const [row] = await db.select({ count: sql6`COUNT(*)::int` }).from(table);
         totalRows += Number(row?.count ?? 0);
       }
       const sizeResult = await db.execute(
-        sql5`SELECT pg_size_pretty(pg_database_size(current_database())) AS size`
+        sql6`SELECT pg_size_pretty(pg_database_size(current_database())) AS size`
       );
       const sizeRows = Array.isArray(sizeResult) ? sizeResult : sizeResult.rows;
       const totalSize = sizeRows?.[0]?.size ?? "Unknown";
@@ -1660,12 +1672,12 @@ var dataRouter = createRouter({
 
 // server/cloudinary-router.ts
 import { createHash } from "node:crypto";
-import { z as z8 } from "zod";
+import { z as z9 } from "zod";
 import { TRPCError as TRPCError3 } from "@trpc/server";
 var cloudinaryRouter = createRouter({
   signUpload: authedQuery.input(
-    z8.object({
-      folder: z8.string().default("native-resort/expense-receipts")
+    z9.object({
+      folder: z9.string().default("native-resort/expense-receipts")
     })
   ).mutation(({ input }) => {
     if (!env.cloudinaryCloudName || !env.cloudinaryApiKey || !env.cloudinaryApiSecret) {
@@ -1688,7 +1700,7 @@ var cloudinaryRouter = createRouter({
 });
 
 // server/vendors-router.ts
-import { z as z9 } from "zod";
+import { z as z10 } from "zod";
 import { asc, eq as eq6 } from "drizzle-orm";
 var vendorsRouter = createRouter({
   list: authedQuery.query(async () => {
@@ -1696,10 +1708,10 @@ var vendorsRouter = createRouter({
     return db.select().from(vendors).orderBy(asc(vendors.name));
   }),
   create: authedQuery.input(
-    z9.object({
-      name: z9.string().trim().min(1).max(255),
-      phone: z9.string().trim().max(32).optional(),
-      note: z9.string().trim().optional()
+    z10.object({
+      name: z10.string().trim().min(1).max(255),
+      phone: z10.string().trim().max(32).optional(),
+      note: z10.string().trim().optional()
     })
   ).mutation(async ({ input }) => {
     const db = getDb();
@@ -1710,7 +1722,7 @@ var vendorsRouter = createRouter({
     }).onConflictDoNothing({ target: vendors.name }).returning({ id: vendors.id });
     return { id: inserted[0]?.id ?? null, success: true };
   }),
-  delete: authedQuery.input(z9.object({ id: z9.number() })).mutation(async ({ input }) => {
+  delete: authedQuery.input(z10.object({ id: z10.number() })).mutation(async ({ input }) => {
     const db = getDb();
     await db.delete(vendors).where(eq6(vendors.id, input.id));
     return { success: true };
@@ -1718,15 +1730,15 @@ var vendorsRouter = createRouter({
 });
 
 // server/vendor-payments-router.ts
-import { z as z10 } from "zod";
+import { z as z11 } from "zod";
 import { TRPCError as TRPCError4 } from "@trpc/server";
-import { sql as sql6, eq as eq7, desc as desc6, isNotNull, and as and5, gte as gte5, lt } from "drizzle-orm";
+import { sql as sql7, eq as eq7, desc as desc6, isNotNull, and as and5, gte as gte5, lt } from "drizzle-orm";
 async function buildPayableList(db, vendorNames, start, end) {
   const [monthExpenseRows, monthPaymentRows, lifetimeExpenseRows, lifetimePaymentRows] = await Promise.all([
     db.select({
       vendor: expenses.paidTo,
-      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql6`COUNT(*)::int`
+      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql7`COUNT(*)::int`
     }).from(expenses).where(
       and5(
         isNotNull(expenses.paidTo),
@@ -1736,8 +1748,8 @@ async function buildPayableList(db, vendorNames, start, end) {
     ).groupBy(expenses.paidTo),
     db.select({
       vendor: vendorPayments.vendorName,
-      total: sql6`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
-      count: sql6`COUNT(*)::int`
+      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
+      count: sql7`COUNT(*)::int`
     }).from(vendorPayments).where(
       and5(
         gte5(vendorPayments.dateTime, start),
@@ -1746,11 +1758,11 @@ async function buildPayableList(db, vendorNames, start, end) {
     ).groupBy(vendorPayments.vendorName),
     db.select({
       vendor: expenses.paidTo,
-      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(isNotNull(expenses.paidTo)).groupBy(expenses.paidTo),
     db.select({
       vendor: vendorPayments.vendorName,
-      total: sql6`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
+      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
     }).from(vendorPayments).groupBy(vendorPayments.vendorName)
   ]);
   const lifetimeExpense = /* @__PURE__ */ new Map();
@@ -1810,13 +1822,13 @@ var vendorPaymentsRouter = createRouter({
     const vendorNames = new Set(vendorRows.map((v) => v.name));
     const expenseRows = await db.select({
       vendor: expenses.paidTo,
-      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`,
-      count: sql6`COUNT(*)::int`
+      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`,
+      count: sql7`COUNT(*)::int`
     }).from(expenses).where(isNotNull(expenses.paidTo)).groupBy(expenses.paidTo);
     const paymentRows = await db.select({
       vendor: vendorPayments.vendorName,
-      total: sql6`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
-      count: sql6`COUNT(*)::int`
+      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`,
+      count: sql7`COUNT(*)::int`
     }).from(vendorPayments).groupBy(vendorPayments.vendorName);
     const byVendor = /* @__PURE__ */ new Map();
     for (const row of expenseRows) {
@@ -1851,7 +1863,7 @@ var vendorPaymentsRouter = createRouter({
     return list;
   }),
   // Per-vendor balances scoped to one calendar month (YYYY-MM).
-  monthlySummary: authedQuery.input(z10.object({ month: z10.string().regex(/^\d{4}-\d{2}$/, "Month must be YYYY-MM") })).query(async ({ input }) => {
+  monthlySummary: authedQuery.input(z11.object({ month: z11.string().regex(/^\d{4}-\d{2}$/, "Month must be YYYY-MM") })).query(async ({ input }) => {
     const db = getDb();
     const monthStart = /* @__PURE__ */ new Date(`${input.month}-01T00:00:00.000Z`);
     const monthEnd = new Date(monthStart);
@@ -1861,9 +1873,9 @@ var vendorPaymentsRouter = createRouter({
   }),
   // Per-vendor balances for a custom inclusive date range (YYYY-MM-DD).
   rangeSummary: authedQuery.input(
-    z10.object({
-      from: z10.string().regex(/^\d{4}-\d{2}-\d{2}$/, "From must be YYYY-MM-DD"),
-      to: z10.string().regex(/^\d{4}-\d{2}-\d{2}$/, "To must be YYYY-MM-DD")
+    z11.object({
+      from: z11.string().regex(/^\d{4}-\d{2}-\d{2}$/, "From must be YYYY-MM-DD"),
+      to: z11.string().regex(/^\d{4}-\d{2}-\d{2}$/, "To must be YYYY-MM-DD")
     }).refine((v) => v.from <= v.to, { message: "From date must be on or before To date" })
   ).query(async ({ input }) => {
     const db = getDb();
@@ -1873,20 +1885,20 @@ var vendorPaymentsRouter = createRouter({
     return buildPayableList(db, vendorNames, start, end);
   }),
   create: authedQuery.input(
-    z10.object({
-      vendorName: z10.string().trim().min(1).max(255),
-      amount: z10.number().positive(),
-      paymentMethod: z10.enum(["cash", "online"]).optional(),
-      dateTime: z10.string().optional(),
-      note: z10.string().trim().optional()
+    z11.object({
+      vendorName: z11.string().trim().min(1).max(255),
+      amount: z11.number().positive(),
+      paymentMethod: z11.enum(["cash", "online"]).optional(),
+      dateTime: z11.string().optional(),
+      note: z11.string().trim().optional()
     })
   ).mutation(async ({ input, ctx }) => {
     const db = getDb();
     const [expenseAgg] = await db.select({
-      total: sql6`COALESCE(SUM(${expenses.total}), 0)::float`
+      total: sql7`COALESCE(SUM(${expenses.total}), 0)::float`
     }).from(expenses).where(eq7(expenses.paidTo, input.vendorName));
     const [paidAgg] = await db.select({
-      total: sql6`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
+      total: sql7`COALESCE(SUM(${vendorPayments.amount}), 0)::float`
     }).from(vendorPayments).where(eq7(vendorPayments.vendorName, input.vendorName));
     const remaining = Math.round((Number(expenseAgg?.total ?? 0) - Number(paidAgg?.total ?? 0)) * 100) / 100;
     if (input.amount > remaining + 0.01) {
@@ -1905,7 +1917,7 @@ var vendorPaymentsRouter = createRouter({
     }).returning({ id: vendorPayments.id });
     return { id: row.id, success: true };
   }),
-  delete: authedQuery.input(z10.object({ id: z10.number() })).mutation(async ({ input }) => {
+  delete: authedQuery.input(z11.object({ id: z11.number() })).mutation(async ({ input }) => {
     const db = getDb();
     await db.delete(vendorPayments).where(eq7(vendorPayments.id, input.id));
     return { success: true };
@@ -1913,7 +1925,7 @@ var vendorPaymentsRouter = createRouter({
 });
 
 // server/quick-picks-router.ts
-import { z as z11 } from "zod";
+import { z as z12 } from "zod";
 import { asc as asc2, eq as eq8 } from "drizzle-orm";
 var quickPicksRouter = createRouter({
   list: authedQuery.query(async () => {
@@ -1922,12 +1934,12 @@ var quickPicksRouter = createRouter({
   }),
   // Saving the same vendor + item again updates its price, qty and category.
   save: authedQuery.input(
-    z11.object({
-      vendorName: z11.string().trim().min(1).max(255),
-      category: z11.enum(["food", "supplies", "utilities", "staff", "maintenance", "rent", "other"]),
-      name: z11.string().trim().min(1).max(255),
-      unitPrice: z11.number().min(0),
-      quantity: z11.number().int().min(0)
+    z12.object({
+      vendorName: z12.string().trim().min(1).max(255),
+      category: z12.enum(["food", "supplies", "utilities", "staff", "maintenance", "rent", "other"]),
+      name: z12.string().trim().min(1).max(255),
+      unitPrice: z12.number().min(0),
+      quantity: z12.number().int().min(0)
     })
   ).mutation(async ({ input, ctx }) => {
     const db = getDb();
@@ -1947,10 +1959,75 @@ var quickPicksRouter = createRouter({
     }).returning({ id: expenseQuickPicks.id });
     return { id: row.id, success: true };
   }),
-  delete: authedQuery.input(z11.object({ id: z11.number() })).mutation(async ({ input }) => {
+  delete: authedQuery.input(z12.object({ id: z12.number() })).mutation(async ({ input }) => {
     const db = getDb();
     await db.delete(expenseQuickPicks).where(eq8(expenseQuickPicks.id, input.id));
     return { success: true };
+  })
+});
+
+// server/account-router.ts
+import { TRPCError as TRPCError5 } from "@trpc/server";
+import { z as z13 } from "zod";
+import { and as and6, asc as asc3, eq as eq9, ne, sql as sql8 } from "drizzle-orm";
+async function requireCurrentPassword(userId, password) {
+  const user = await findUserById(userId);
+  if (!user || !await verifyPassword(password, user.passwordHash)) {
+    throw new TRPCError5({ code: "BAD_REQUEST", message: "Current password is incorrect" });
+  }
+  return user;
+}
+var accountRouter = createRouter({
+  changeUsername: authedQuery.input(z13.object({ currentPassword: z13.string().min(1), newUsername: usernameSchema })).mutation(async ({ input, ctx }) => {
+    const user = await requireCurrentPassword(ctx.user.id, input.currentPassword);
+    if (input.newUsername === user.username) return { username: user.username };
+    const db = getDb();
+    const taken = await db.select({ id: users.id }).from(users).where(and6(eq9(users.username, input.newUsername), ne(users.id, user.id))).limit(1);
+    if (taken.length > 0) {
+      throw new TRPCError5({ code: "CONFLICT", message: "That username is already taken" });
+    }
+    await db.update(users).set({ username: input.newUsername }).where(eq9(users.id, user.id));
+    return { username: input.newUsername };
+  }),
+  // Changes your own password and signs out every other device. Returns a
+  // fresh token so this device stays signed in.
+  changePassword: authedQuery.input(z13.object({ currentPassword: z13.string().min(1), newPassword: newPasswordSchema })).mutation(async ({ input, ctx }) => {
+    const user = await requireCurrentPassword(ctx.user.id, input.currentPassword);
+    const [updated] = await getDb().update(users).set({
+      passwordHash: await hashPassword(input.newPassword),
+      tokenVersion: sql8`${users.tokenVersion} + 1`
+    }).where(eq9(users.id, user.id)).returning({
+      id: users.id,
+      role: users.role,
+      tokenVersion: users.tokenVersion
+    });
+    return { token: generateToken(updated) };
+  }),
+  // Owner: the other accounts whose password can be reset.
+  listUsers: adminQuery.query(async ({ ctx }) => {
+    return getDb().select({
+      id: users.id,
+      username: users.username,
+      name: users.name,
+      role: users.role
+    }).from(users).where(ne(users.id, ctx.user.id)).orderBy(asc3(users.username));
+  }),
+  // Owner: set a new password for another account (e.g. a forgotten manager
+  // password). That account is signed out everywhere.
+  resetPassword: adminQuery.input(z13.object({ userId: z13.number().int(), newPassword: newPasswordSchema })).mutation(async ({ input, ctx }) => {
+    if (input.userId === ctx.user.id) {
+      throw new TRPCError5({
+        code: "BAD_REQUEST",
+        message: "Use Change Password for your own account"
+      });
+    }
+    const target = await findUserById(input.userId);
+    if (!target) throw new TRPCError5({ code: "NOT_FOUND", message: "User not found" });
+    await getDb().update(users).set({
+      passwordHash: await hashPassword(input.newPassword),
+      tokenVersion: sql8`${users.tokenVersion} + 1`
+    }).where(eq9(users.id, target.id));
+    return { username: target.username };
   })
 });
 
@@ -1967,7 +2044,8 @@ var appRouter = createRouter({
   cloudinary: cloudinaryRouter,
   vendors: vendorsRouter,
   vendorPayments: vendorPaymentsRouter,
-  quickPicks: quickPicksRouter
+  quickPicks: quickPicksRouter,
+  account: accountRouter
 });
 
 // server/lib/jwt-auth.ts
@@ -1977,7 +2055,9 @@ async function authenticateRequest(headers) {
   const decoded = verifyToken(token);
   if (!decoded || !decoded.userId) return null;
   const user = await withDbRetry(() => findUserById(decoded.userId));
-  return user || null;
+  if (!user) return null;
+  if ((decoded.tv ?? 0) !== user.tokenVersion) return null;
+  return user;
 }
 
 // server/context.ts

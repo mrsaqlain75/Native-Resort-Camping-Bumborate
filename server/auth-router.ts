@@ -1,61 +1,47 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { createRouter, publicQuery, authedQuery } from "./middleware";
-import { findUserByEmail, createOrGetOwner, createOrGetManager } from "./queries/users";
+import { findUserByUsername, bootstrapAccountsIfEmpty } from "./queries/users";
 import { verifyPassword, generateToken } from "./lib/auth";
 import { ErrorMessages } from "../contracts/constants";
 
 const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(6),
+  username: z.string().trim().min(1, "Enter your username"),
+  password: z.string().min(1, "Enter your password"),
 });
+
+const invalid = () =>
+  new TRPCError({ code: "UNAUTHORIZED", message: "Invalid username or password" });
 
 export const authRouter = createRouter({
   login: publicQuery
     .input(loginSchema)
     .mutation(async ({ input }) => {
-      const { email, password } = input;
+      let user = await findUserByUsername(input.username);
 
-      let user = await findUserByEmail(email);
-
-      // Bootstrap the owner + manager accounts only on the very first login,
-      // when the accounts don't exist yet. Skipping this on every login keeps
-      // the hot path to a single query (matters on a cold Neon start).
+      // First run only (no accounts at all): create owner + manager.
       if (!user) {
-        await createOrGetOwner();
-        await createOrGetManager();
-        user = await findUserByEmail(email);
+        await bootstrapAccountsIfEmpty();
+        user = await findUserByUsername(input.username);
+      }
+      if (!user) throw invalid();
+
+      if (!(await verifyPassword(input.password, user.passwordHash))) {
+        throw invalid();
       }
 
-      if (!user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid email or password",
-        });
-      }
-
-      const isValidPassword = await verifyPassword(password, user.passwordHash);
-      if (!isValidPassword) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid email or password",
-        });
-      }
-      
-      const token = generateToken(user.id, user.email, user.role);
-      
       return {
         success: true,
-        token,
+        token: generateToken(user),
         user: {
           id: user.id,
-          email: user.email,
+          username: user.username,
           name: user.name,
           role: user.role,
         },
       };
     }),
-    
+
   me: authedQuery.query(async ({ ctx }) => {
     if (!ctx.user) {
       throw new TRPCError({
@@ -65,13 +51,14 @@ export const authRouter = createRouter({
     }
     return {
       id: ctx.user.id,
+      username: ctx.user.username,
       email: ctx.user.email,
       name: ctx.user.name,
       role: ctx.user.role,
       avatar: ctx.user.avatar,
     };
   }),
-  
+
   logout: authedQuery.mutation(async () => {
     return { success: true };
   }),

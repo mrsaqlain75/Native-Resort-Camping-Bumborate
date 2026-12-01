@@ -98,7 +98,21 @@ export const dataRouter = createRouter({
         for (const { name, table, dateFields } of TABLES) {
           const rows: Record<string, unknown>[] = parsed.tables[name] ?? [];
           if (rows.length === 0) continue;
-          const revived = rows.map((r) => reviveDates(r, dateFields));
+          let revived = rows.map((r) => reviveDates(r, dateFields));
+          // Backups made before usernames existed: derive one per user.
+          if (name === "users") {
+            const used = new Set<string>();
+            revived = revived.map((u) => {
+              let username = String(u.username ?? "").trim().toLowerCase();
+              if (!username) {
+                username = u.role === "admin" ? "owner" : u.role === "manager" ? "manager" : "user";
+              }
+              let candidate = username;
+              for (let i = 2; used.has(candidate); i++) candidate = `${username}${i}`;
+              used.add(candidate);
+              return { ...u, username: candidate };
+            });
+          }
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           await db.insert(table).values(revived as any);
         }

@@ -22,7 +22,8 @@ npm run db:push      # push db/schema.ts to Postgres (uses DIRECT_URL)
 
 - Copy `.env.example` to `.env`. Required: `DATABASE_URL` (Neon pooled `-pooler` host), `JWT_SECRET`, `OWNER_EMAIL`, `OWNER_PASSWORD`. `DIRECT_URL` is used by drizzle-kit (falls back to `DATABASE_URL`). `MANAGER_*` and `CLOUDINARY_*` are optional; receipt uploads fail with `PRECONDITION_FAILED` when Cloudinary is unset.
 - `server/lib/env.ts` validates env with zod at import time; missing required vars crash the server immediately.
-- Accounts are created lazily on first login (`server/auth-router.ts` -> `server/queries/users.ts`), not by a seed. `db/seed.ts` is a TODO stub.
+- Login is by `username` (lowercase). Accounts `owner`/`manager` are created on first login only when the `users` table is empty (`bootstrapAccountsIfEmpty` in `server/queries/users.ts`), using the `OWNER_*`/`MANAGER_*` env passwords. `db/seed.ts` is a TODO stub.
+- Users change their username/password on `/account` (`server/account-router.ts`); the owner can reset other users' passwords there. Password changes bump `users.token_version`, which invalidates older JWTs (sign-out everywhere). Forgotten owner password: `npm run reset-password -- <username> <new-password>` (uses `.env` DB).
 - Schema changes: edit `db/schema.ts`, then `npm run db:push`. `db/migrations/*.sql` is gitignored, so generated migration SQL is not committed.
 
 ## Architecture

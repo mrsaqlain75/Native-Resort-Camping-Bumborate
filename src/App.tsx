@@ -16,6 +16,7 @@ import IncomePage from '@/pages/analysis/IncomePage'
 import ExpensesPage from '@/pages/analysis/ExpensesPage'
 import BackupRestore from '@/pages/data/BackupRestore';
 import VendorsPage from '@/pages/vendors/VendorsPage';
+import AccountPage from '@/pages/account/AccountPage';
 
 function AppRoutes() {
   const { user, isLoading } = useAuth({ redirectOnUnauthenticated: true })
@@ -42,6 +43,7 @@ function AppRoutes() {
         <Route path="/expenses/pay" element={<PayExpenses />} />
         <Route path="/menu" element={<MenuPage />} />
         <Route path="/vendors" element={<VendorsPage />} />
+        <Route path="/account" element={<AccountPage />} />
         <Route path="/reports/today" element={<TodayReport />} />
         <Route path="/sales-expenses" element={<SalesExpenses />} />
         <Route path="/reports" element={<ReportsHub />} />

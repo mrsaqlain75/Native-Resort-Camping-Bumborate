@@ -18,7 +18,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "cf:deploy": "node scripts/cf-deploy.mjs",
-    "cf:dev": "wrangler dev"
+    "cf:dev": "wrangler dev",
+    "reset-password": "node scripts/reset-password.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.3",

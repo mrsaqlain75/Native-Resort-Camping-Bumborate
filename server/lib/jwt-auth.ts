@@ -11,5 +11,12 @@ export async function authenticateRequest(headers: Headers) {
 
   // Retry through a Neon cold start so a valid session isn't rejected.
   const user = await withDbRetry(() => findUserById(decoded.userId!));
-  return user || null;
+  if (!user) return null;
+
+  // A password change/reset bumps token_version: older tokens (other
+  // devices) stop working. Tokens issued before versioning carry no `tv`
+  // and are treated as version 0.
+  if ((decoded.tv ?? 0) !== user.tokenVersion) return null;
+
+  return user;
 }

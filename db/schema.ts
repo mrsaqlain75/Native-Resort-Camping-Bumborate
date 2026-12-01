@@ -40,7 +40,12 @@ export const expenseCategoryEnum = pgEnum("expense_category", [
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
   email: varchar("email", { length: 320 }).notNull().unique(),
+  // Login ID (lowercase, 3–32 chars of a-z 0-9 . _ -). Changeable on /account.
+  username: varchar("username", { length: 64 }).notNull().unique(),
   passwordHash: varchar("password_hash", { length: 255 }).notNull(),
+  // Bumped on every password change/reset; tokens carrying an older value
+  // are rejected, which signs the user out on all other devices.
+  tokenVersion: integer("token_version").default(0).notNull(),
   name: varchar("name", { length: 255 }),
   avatar: text("avatar"),
   role: userRoleEnum("role").default("user").notNull(),
